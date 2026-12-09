@@ -173,6 +173,9 @@ class _PreviewScreenState extends State<PreviewScreen>
   PreviewCardDestination? _cardDestination;
   final Set<String> _metadataHydrationInFlight = <String>{};
   final Set<String> _metadataSizeResolved = <String>{};
+  final _thumbnailLoads =
+      <String, ({String revision, PreviewLoadHandle handle})>{};
+  final _preparedThumbnails = <String, ThumbnailImage>{};
   late int _index;
   bool _pageScrollLocked = false;
   bool _controlsVisible = true;
@@ -224,10 +227,15 @@ class _PreviewScreenState extends State<PreviewScreen>
     }
     unawaited(_applySystemUi());
     _scheduleMetadataHydration(_index);
+    _updateThumbnailWindow();
   }
 
   @override
   void dispose() {
+    for (final request in _thumbnailLoads.values) {
+      request.handle.cancel();
+    }
+    _thumbnailLoads.clear();
     final target = _inFlightTarget;
     if (target != null) {
       WidgetsBinding.instance.addPostFrameCallback(
@@ -361,11 +369,13 @@ class _PreviewScreenState extends State<PreviewScreen>
                       _pageScrollLocked = false;
                     });
                     _scheduleMetadataHydration(value);
+                    _updateThumbnailWindow();
                   },
                   itemBuilder: (context, index) => _SinglePreviewPage(
                     key: ValueKey(_files[index].id),
                     file: _files[index],
                     thumbnail: _sourceThumbnail(_files[index]),
+                    thumbnailProvider: _preparedThumbnails[_files[index].id],
                     active: index == _index,
                     showControls: _controlsVisible && index == _index,
                     sizeLoading:
@@ -853,6 +863,90 @@ class _PreviewScreenState extends State<PreviewScreen>
     return unique.values.toList();
   }
 
+  void _updateThumbnailWindow() {
+    final nearby = <String, ({OrganessoniumFile file, int distance})>{
+      for (final offset in const [0, 1, -1, 2, -2, 3, -3])
+        if (_index + offset >= 0 && _index + offset < _files.length)
+          _files[_index + offset].id: (
+            file: _files[_index + offset],
+            distance: offset.abs(),
+          ),
+    };
+    nearby.removeWhere(
+      (_, item) =>
+          item.file.isHistoricalVersion ||
+          _previewService.kindFor(item.file) != PreviewKind.image,
+    );
+    _thumbnailLoads.removeWhere((id, request) {
+      if (nearby.containsKey(id)) return false;
+      request.handle.cancel();
+      _preparedThumbnails.remove(id);
+      return true;
+    });
+
+    final state = AppScope.read(context);
+    for (final item in nearby.values) {
+      final file = item.file;
+      final priority = item.distance == 0
+          ? PreviewLoadPriority.visible
+          : PreviewLoadPriority.nearViewport;
+      final order = item.distance.toDouble();
+      final revision = '${file.payloadCacheKey}:${file.previewMessageId}';
+      final previous = _thumbnailLoads[file.id];
+      if (previous?.revision == revision) {
+        previous!.handle.updatePriority(priority, order);
+        continue;
+      }
+      previous?.handle.cancel();
+      _preparedThumbnails.remove(file.id);
+      final handle = state.requestThumbnail(
+        file,
+        priority: priority,
+        order: order,
+        allowOriginalDownload: false,
+      );
+      _thumbnailLoads[file.id] = (revision: revision, handle: handle);
+      unawaited(_prepareThumbnail(file, handle));
+    }
+  }
+
+  Future<void> _prepareThumbnail(
+    OrganessoniumFile file,
+    PreviewLoadHandle handle,
+  ) async {
+    try {
+      final path = await handle.future;
+      if (!mounted ||
+          path == null ||
+          !identical(_thumbnailLoads[file.id]?.handle, handle)) {
+        return;
+      }
+      final thumbnail = ThumbnailImage(
+        File(path),
+        revision: file.payloadCacheKey,
+        width: 512,
+        height: 512,
+        maximumExtent: 512,
+      );
+      var decoded = true;
+      await precacheImage(
+        thumbnail,
+        context,
+        onError: (_, _) {
+          decoded = false;
+          PreviewDiagnostics.instance.event('ui.thumbnail_error');
+        },
+      );
+      if (decoded &&
+          mounted &&
+          identical(_thumbnailLoads[file.id]?.handle, handle)) {
+        setState(() => _preparedThumbnails[file.id] = thumbnail);
+      }
+    } catch (_) {
+      PreviewDiagnostics.instance.event('ui.thumbnail_error');
+    }
+  }
+
   void _scheduleMetadataHydration(int index) {
     if (index < 0 || index >= _files.length) {
       return;
@@ -921,6 +1015,7 @@ class _PreviewScreenState extends State<PreviewScreen>
         setState(() {
           if (sizeResolved) _metadataSizeResolved.add(summary.id);
         });
+        if (changed) _updateThumbnailWindow();
       }
     }
   }
@@ -1022,6 +1117,7 @@ class _SinglePreviewPage extends StatefulWidget {
   const _SinglePreviewPage({
     required this.file,
     required this.thumbnail,
+    required this.thumbnailProvider,
     required this.active,
     required this.showControls,
     required this.sizeLoading,
@@ -1033,6 +1129,7 @@ class _SinglePreviewPage extends StatefulWidget {
 
   final OrganessoniumFile file;
   final ui.Image? thumbnail;
+  final ThumbnailImage? thumbnailProvider;
   final bool active;
   final bool showControls;
   final bool sizeLoading;
@@ -1047,8 +1144,6 @@ class _SinglePreviewPage extends StatefulWidget {
 class _SinglePreviewPageState extends State<_SinglePreviewPage> {
   final PreviewService _previewService = PreviewService();
   final ValueNotifier<double> _previewDownloadProgress = ValueNotifier(0);
-  PreviewLoadHandle? _thumbnailLoad;
-  String? _thumbnailPath;
   Future<_PreviewPayload>? _pathFuture;
   VideoPlayerController? _videoController;
   VideoPlayback? _videoPlayback;
@@ -1091,8 +1186,6 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
           widget.file.videoPreviewChunkMessageIds,
         );
     if (previewMetadataChanged) {
-      _cancelThumbnailLoad();
-      _thumbnailPath = null;
       _release(oldWidget.file);
       _disposeVideoController();
       _resolvedPath = null;
@@ -1115,7 +1208,6 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
 
   @override
   void dispose() {
-    _cancelThumbnailLoad();
     _release(widget.file);
     _disposeVideoController();
     _previewDownloadProgress.dispose();
@@ -1176,7 +1268,6 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
             onToggleControls: widget.onToggleControls,
             onPageScrollLockChanged: widget.onPageScrollLockChanged,
             placeholder: _photoPlaceholder(),
-            onDecoded: _cancelThumbnailLoad,
           ),
           PreviewKind.video => _VideoPreview(
             file: widget.file,
@@ -1212,52 +1303,19 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
         filterQuality: FilterQuality.low,
       );
     }
-    final path = _thumbnailPath;
-    if (path == null) return const SizedBox.expand();
+    const pending = Center(
+      child: Icon(Icons.image_outlined, color: Colors.white54, size: 48),
+    );
+    final provider = widget.thumbnailProvider;
+    if (provider == null) return pending;
     return Image(
-      image: ThumbnailImage(
-        File(path),
-        revision: widget.file.payloadCacheKey,
-        width: 512,
-        height: 512,
-      ),
+      image: provider,
       fit: BoxFit.contain,
-      errorBuilder: (_, _, _) => const SizedBox.expand(),
+      filterQuality: FilterQuality.low,
+      frameBuilder: (_, child, frame, synchronous) =>
+          synchronous || frame != null ? child : pending,
+      errorBuilder: (_, _, _) => pending,
     );
-  }
-
-  void _cancelThumbnailLoad() {
-    _thumbnailLoad?.cancel();
-    _thumbnailLoad = null;
-  }
-
-  Future<void> _loadPhotoThumbnail(AppState state) async {
-    final file = widget.file;
-    final source = context.findAncestorStateOfType<_PreviewScreenState>();
-    if (widget.thumbnail != null ||
-        source?._sourceThumbnail(file) != null ||
-        _thumbnailPath != null ||
-        _thumbnailLoad != null ||
-        file.isHistoricalVersion ||
-        (file.previewMessageId.isEmpty && file.thumbnailRef == null)) {
-      return;
-    }
-    final load = state.requestThumbnail(
-      file,
-      priority: PreviewLoadPriority.visible,
-      order: 0,
-    );
-    _thumbnailLoad = load;
-    try {
-      final path = await load.future;
-      if (mounted && identical(_thumbnailLoad, load) && path != null) {
-        setState(() => _thumbnailPath = path);
-      }
-    } catch (_) {
-      PreviewDiagnostics.instance.event('ui.thumbnail_error');
-    } finally {
-      if (identical(_thumbnailLoad, load)) _thumbnailLoad = null;
-    }
   }
 
   void _scheduleLoad({bool force = false}) {
@@ -1284,9 +1342,7 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
     final videoGeneration = _videoLoadGeneration;
     final state = _state ?? AppScope.read(context);
     final kind = _previewService.kindFor(widget.file);
-    if (kind == PreviewKind.image) {
-      unawaited(_loadPhotoThumbnail(state));
-    } else {
+    if (kind != PreviewKind.image) {
       await _waitForPresentation();
     }
     if (kind == PreviewKind.video &&
@@ -1644,7 +1700,6 @@ class _ImagePreview extends StatefulWidget {
     required this.onToggleControls,
     required this.onPageScrollLockChanged,
     required this.placeholder,
-    required this.onDecoded,
   });
 
   final OrganessoniumFile file;
@@ -1654,7 +1709,6 @@ class _ImagePreview extends StatefulWidget {
   final VoidCallback onToggleControls;
   final ValueChanged<bool> onPageScrollLockChanged;
   final Widget placeholder;
-  final VoidCallback onDecoded;
 
   @override
   State<_ImagePreview> createState() => _ImagePreviewState();
@@ -1698,7 +1752,6 @@ class _ImagePreviewState extends State<_ImagePreview>
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && _decodedImage != null) {
             _ready.value = true;
-            widget.onDecoded();
           }
         });
       },

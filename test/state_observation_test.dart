@@ -303,6 +303,7 @@ class _LibraryFixture extends AppState {
     PreviewLoadPriority priority = PreviewLoadPriority.distant,
     double order = double.maxFinite,
     bool allowLocalSource = false,
+    bool allowOriginalDownload = true,
   }) => file.id == 'photo-0'
       ? _previews.request(
           key: file.id,

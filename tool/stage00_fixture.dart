@@ -126,6 +126,7 @@ class Stage00Fixture extends AppState {
     PreviewLoadPriority priority = PreviewLoadPriority.distant,
     double order = double.maxFinite,
     bool allowLocalSource = false,
+    bool allowOriginalDownload = true,
   }) {
     if (file.thumbnailPath.isEmpty) return PreviewLoadHandle.completed();
     _thumbnails.setLimits(

@@ -773,6 +773,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     if (progress != null)
                       _IndexAuditProgressView(progress)
+                    else if (state.indexAuditError case final message?)
+                      Text(
+                        message,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      )
                     else if (audit == null)
                       Text(strings.indexAuditEmpty),
                     if (audit != null && progress == null) ...[

@@ -344,16 +344,21 @@ class DiscordRestStorageService
   Future<void> runJanitor({
     required List<PersistentTransferState> transfers,
     required bool Function() shouldYield,
+    bool Function()? shouldDeferRepairs,
     MaintenanceMetadataSnapshot? metadataSnapshot,
   }) {
     final running = _janitorTask;
     if (running != null) return running;
     late final Future<void> task;
-    task = _runJanitor(transfers, shouldYield, metadataSnapshot).whenComplete(
-      () {
-        if (identical(_janitorTask, task)) _janitorTask = null;
-      },
-    );
+    task =
+        _runJanitor(
+          transfers,
+          shouldYield,
+          metadataSnapshot,
+          shouldDeferRepairs,
+        ).whenComplete(() {
+          if (identical(_janitorTask, task)) _janitorTask = null;
+        });
     return _janitorTask = task;
   }
 

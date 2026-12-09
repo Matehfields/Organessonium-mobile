@@ -5,7 +5,10 @@ extension _DiscordMaintenance on DiscordRestStorageService {
     List<PersistentTransferState> transfers,
     bool Function() shouldYield,
     MaintenanceMetadataSnapshot? metadataSnapshot,
+    bool Function()? shouldDeferRepairs,
   ) async {
+    bool repairsBlocked() =>
+        shouldYield() || shouldDeferRepairs?.call() == true;
     if (shouldYield()) return;
     final index = await loadFolderIndex();
     final protectedThreads = {
@@ -305,7 +308,7 @@ extension _DiscordMaintenance on DiscordRestStorageService {
                     folder.namesMessageId,
                     _MutationTrace(_debugLog),
                   );
-            if (!shouldYield() &&
+            if (!repairsBlocked() &&
                 (folder == null ||
                     (verifiedHeaders.contains(folder.parentFolderId) &&
                         actual?.entry.id == folderId &&
@@ -313,7 +316,7 @@ extension _DiscordMaintenance on DiscordRestStorageService {
                         actual?.entry.parentFolderId ==
                             folder.parentFolderId))) {
               final live = await _mappedFolderForRename(folderId);
-              if (!shouldYield() && live.threadId == id) {
+              if (!repairsBlocked() && live.threadId == id) {
                 await _setFolderThreadTitle(live, label);
               }
             }
@@ -398,7 +401,7 @@ extension _DiscordMaintenance on DiscordRestStorageService {
       if (!recent &&
           !protectedThreads.contains(id) &&
           entry.value['thread_metadata']?['archived'] != true &&
-          await _archiveIdleThread(id, shouldYield)) {
+          await _archiveIdleThread(id, repairsBlocked)) {
         archived++;
       }
       metadataSnapshot?.finishUnit();

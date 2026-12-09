@@ -1080,6 +1080,8 @@
   "@indexAuditMessagesRead": {"description": "Count of metadata messages read during the audit."},
   "indexAuditStorageFound": "Storage found",
   "@indexAuditStorageFound": {"description": "Accumulated storage of the distinct files found by the audit."},
+  "indexAuditInterrupted": "The check was interrupted. Try again when the connection and library are stable.",
+  "@indexAuditInterrupted": {"description": "Shown when an audit cannot finish against the current library state."},
   "indexAuditEmpty": "Waiting for the first check.",
   "@indexAuditEmpty": {"description": "Status before the first audit completes."},
   "indexAuditFolders": "Verified folders",
@@ -1731,6 +1733,20 @@
   "@message": {
     "description": "Text for message in the library summary and file counts."
   },
+  "uploadBytesOfTotal": "{sent} of {total} sent",
+  "@uploadBytesOfTotal": {
+    "description": "Bytes transferred and total size of an upload.",
+    "placeholders": {
+      "sent": {"type": "String"},
+      "total": {"type": "String"}
+    }
+  },
+  "uploadWaitingDiscord": "Waiting for Discord",
+  "@uploadWaitingDiscord": {"description": "Shown while an upload waits before retrying a Discord request."},
+  "uploadAwaitingConfirmation": "Waiting for upload confirmation",
+  "@uploadAwaitingConfirmation": {"description": "Shown after sending all file bytes and before the upload has completed."},
+  "uploadNoRecentProgress": "No recent upload progress",
+  "@uploadNoRecentProgress": {"description": "Shown when no upload activity has been reported recently."},
   "uploadBytesSent": "{sent} sent",
   "@uploadBytesSent": {
     "description": "Original file bytes sent during upload.",

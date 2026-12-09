@@ -26,6 +26,7 @@ class _PendingPreviewState extends AppState {
     PreviewLoadPriority priority = PreviewLoadPriority.distant,
     double order = double.maxFinite,
     bool allowLocalSource = false,
+    bool allowOriginalDownload = true,
   }) => PreviewLoadHandle.completed(thumbnailPath);
 
   final Completer<String> download = Completer<String>();

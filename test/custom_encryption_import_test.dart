@@ -39,6 +39,7 @@ class _ThumbnailState extends AppState {
     PreviewLoadPriority priority = PreviewLoadPriority.distant,
     double order = double.maxFinite,
     bool allowLocalSource = false,
+    bool allowOriginalDownload = true,
   }) => PreviewLoadHandle.completed(encryptionKeyRevision == 0 ? null : path);
 }
 

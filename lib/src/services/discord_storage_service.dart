@@ -23,6 +23,7 @@ abstract interface class DiscordMaintenanceStorage {
   Future<void> runJanitor({
     required List<PersistentTransferState> transfers,
     required bool Function() shouldYield,
+    bool Function()? shouldDeferRepairs,
     MaintenanceMetadataSnapshot? metadataSnapshot,
   });
 }

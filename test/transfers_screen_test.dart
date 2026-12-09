@@ -148,7 +148,7 @@ void main() {
       await tester.tap(find.byIcon(Icons.play_arrow));
       await tester.pump();
       expect(state.resumeCalls, 1);
-      expect(find.text('Resumed existing chunks'), findsOneWidget);
+      expect(find.text('1.0 KB of 2.0 KB sent'), findsOneWidget);
       expect(find.byIcon(Icons.play_arrow), findsNothing);
       expect(find.byIcon(Icons.close), findsOneWidget);
     },
@@ -193,7 +193,8 @@ void main() {
         state.entries[0] = state.entries[0].copyWith(message: stage);
         state.notifyListeners();
         await tester.pump();
-        expect(find.text(stage), findsOneWidget);
+        expect(find.text(stage), findsNothing);
+        expect(find.text('1.0 KB of 2.0 KB sent'), findsOneWidget);
         expect(
           tester.getCenter(find.byType(CircularProgressIndicator)),
           center,
@@ -206,8 +207,11 @@ void main() {
       state.setUploadRetry(DateTime.now().add(const Duration(seconds: 90)));
       await tester.pump();
       expect(tester.getCenter(find.byIcon(Symbols.schedule_rounded)), center);
-      expect(find.text('Resuming in 90s'), findsOneWidget);
-      expect(find.text('Discord rate limit.'), findsOneWidget);
+      expect(
+        find.text('Waiting for Discord · Resuming in 90s'),
+        findsOneWidget,
+      );
+      expect(find.text('1.0 KB of 2.0 KB sent'), findsOneWidget);
       expect(find.textContaining('Retrying in'), findsNothing);
 
       state.entries[0] = state.entries[0].copyWith(
@@ -273,8 +277,7 @@ void main() {
               .value,
           0.5,
         );
-        expect(find.text('Encrypting part 1/2'), findsOneWidget);
-        expect(find.textContaining('50%'), findsOneWidget);
+        expect(find.text('1.0 KB of 2.0 KB sent'), findsOneWidget);
         expect(find.byType(SliverGrid), findsOneWidget);
         expect(
           tester.getTopLeft(find.byKey(const ValueKey('upload'))).dy,
@@ -305,12 +308,12 @@ void main() {
       state.setUploadRetry(DateTime.now().add(const Duration(seconds: 2)));
       await tester.pump();
       expect(find.byIcon(Symbols.schedule_rounded), findsOneWidget);
-      expect(find.text('Resuming in 2s'), findsOneWidget);
+      expect(find.text('Waiting for Discord · Resuming in 2s'), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsNothing);
       state.setUploadRetry(null);
       await tester.pump();
       expect(find.byIcon(Symbols.schedule_rounded), findsNothing);
-      expect(find.textContaining('50%'), findsOneWidget);
+      expect(find.text('1.0 KB of 2.0 KB sent'), findsOneWidget);
       state.entries.addAll(
         List.generate(
           10,
@@ -361,15 +364,18 @@ class _TransferPreviewState extends AppState {
 
   final List<TransferTask> entries = [
     TransferTask.create(
-      id: 'upload',
-      title: 'Sending.jpg',
-      direction: TransferDirection.upload,
-      sizeBytes: 2048,
-    ).copyWith(
-      status: TransferStatus.active,
-      progress: 0.5,
-      message: 'Encrypting part 1/2',
-    ),
+          id: 'upload',
+          title: 'Sending.jpg',
+          direction: TransferDirection.upload,
+          sizeBytes: 2048,
+        )
+        .copyWith(
+          status: TransferStatus.active,
+          progress: 0.5,
+          sizeBytes: 2048,
+          message: 'Encrypting part 1/2',
+        )
+        .copyWith(transferredBytes: 1024),
     TransferTask.create(
       id: 'download',
       title: 'Received.png',
@@ -410,6 +416,7 @@ class _TransferPreviewState extends AppState {
     PreviewLoadPriority priority = PreviewLoadPriority.distant,
     double order = double.maxFinite,
     bool allowLocalSource = false,
+    bool allowOriginalDownload = true,
   }) => previews.request(
     key: file.id,
     localLookup: () async => File('assets/images/logo.png').absolute.path,

@@ -39,6 +39,7 @@ class TransferActivityTile extends StatefulWidget {
 
 class _TransferActivityTileState extends State<TransferActivityTile> {
   Timer? _timer;
+  bool _uploadStalled = false;
 
   @override
   void initState() {
@@ -49,8 +50,15 @@ class _TransferActivityTileState extends State<TransferActivityTile> {
   @override
   void didUpdateWidget(covariant TransferActivityTile oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.task.retryAt != widget.task.retryAt ||
-        oldWidget.task.status != widget.task.status) {
+    final before = oldWidget.task;
+    final after = widget.task;
+    if (before.id != after.id ||
+        before.retryAt != after.retryAt ||
+        before.status != after.status ||
+        (after.direction == TransferDirection.upload &&
+            (before.transferredBytes != after.transferredBytes ||
+                before.progress != after.progress ||
+                before.message != after.message))) {
       _updateTimer();
     }
   }
@@ -58,13 +66,20 @@ class _TransferActivityTileState extends State<TransferActivityTile> {
   void _updateTimer() {
     _timer?.cancel();
     _timer = null;
-    if (widget.task.retryAt == null ||
-        widget.task.status != TransferStatus.active) {
-      return;
+    _uploadStalled = false;
+    final task = widget.task;
+    if (task.status != TransferStatus.active) return;
+    if (task.retryAt case final deadline?) {
+      if (!deadline.isAfter(DateTime.now())) return;
+      _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+        if (!deadline.isAfter(DateTime.now())) timer.cancel();
+        if (mounted) setState(() {});
+      });
+    } else if (task.direction == TransferDirection.upload) {
+      _timer = Timer(const Duration(seconds: 15), () {
+        if (mounted) setState(() => _uploadStalled = true);
+      });
     }
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
-    });
   }
 
   @override
@@ -91,6 +106,7 @@ class _TransferActivityTileState extends State<TransferActivityTile> {
       onResume: widget.onResume,
       sourceCardId: widget.sourceCardId,
       retrySeconds: task.status == TransferStatus.active ? seconds : null,
+      uploadStalled: _uploadStalled,
     );
   }
 }
@@ -133,6 +149,7 @@ class _TransferCard extends StatelessWidget {
     this.onPreview,
     this.onResume,
     this.retrySeconds,
+    required this.uploadStalled,
     this.leading,
     this.sourceCardId,
     this.details,
@@ -144,6 +161,7 @@ class _TransferCard extends StatelessWidget {
   final VoidCallback? onPreview;
   final VoidCallback? onResume;
   final int? retrySeconds;
+  final bool uploadStalled;
   final Widget? leading;
   final String? sourceCardId;
   final String? details;
@@ -204,7 +222,9 @@ class _TransferCard extends StatelessWidget {
                       ),
                       if (onResume != null)
                         IconButton(
-                          tooltip: strings.resumeTransfer,
+                          tooltip: task.status == TransferStatus.error
+                              ? strings.retry
+                              : strings.resumeTransfer,
                           onPressed: onResume,
                           visualDensity: VisualDensity.compact,
                           padding: EdgeInsets.zero,
@@ -212,7 +232,12 @@ class _TransferCard extends StatelessWidget {
                             width: 32,
                             height: 32,
                           ),
-                          icon: const Icon(Icons.play_arrow, size: 22),
+                          icon: Icon(
+                            task.status == TransferStatus.error
+                                ? Icons.refresh
+                                : Icons.play_arrow,
+                            size: 22,
+                          ),
                         ),
                       if (onCancel != null &&
                           task.direction != TransferDirection.delete)
@@ -271,6 +296,7 @@ class _TransferCard extends StatelessWidget {
         strings: strings,
         color: color,
         retrySeconds: retrySeconds,
+        uploadStalled: uploadStalled,
       ),
       TransferStatus.done => _CompletedBody(
         task: task,
@@ -292,6 +318,7 @@ class _ProgressBody extends StatelessWidget {
     required this.task,
     required this.strings,
     required this.color,
+    required this.uploadStalled,
     this.retrySeconds,
   });
 
@@ -299,6 +326,7 @@ class _ProgressBody extends StatelessWidget {
   final AppLocalizations strings;
   final Color color;
   final int? retrySeconds;
+  final bool uploadStalled;
 
   @override
   Widget build(BuildContext context) {
@@ -306,6 +334,11 @@ class _ProgressBody extends StatelessWidget {
         task.status == TransferStatus.active &&
         (task.direction == TransferDirection.upload ||
             task.direction == TransferDirection.download);
+    final uploading = showsBytes && task.direction == TransferDirection.upload;
+    final awaitingConfirmation =
+        uploading &&
+        task.sizeBytes > 0 &&
+        task.transferredBytes >= task.sizeBytes;
     final progress = task.status == TransferStatus.queued
         ? 0.0
         : showsBytes && task.sizeBytes > 0
@@ -314,21 +347,49 @@ class _ProgressBody extends StatelessWidget {
     final percent = (progress * 100).round().clamp(0, 99);
     final size = task.sizeBytes > 0 ? FileFormatters.bytes(task.sizeBytes) : '';
     final indeterminate =
-        task.status == TransferStatus.active &&
-        task.direction != TransferDirection.upload &&
-        progress <= 0 &&
-        !AppMotion.reduced(context);
+        !AppMotion.reduced(context) &&
+        (awaitingConfirmation ||
+            (task.status == TransferStatus.active &&
+                task.direction != TransferDirection.upload &&
+                progress <= 0));
     final messageStyle = TextStyle(
       fontSize: 12,
       color: Theme.of(context).hintColor,
     );
-    final retry = showsBytes ? null : retrySeconds;
-    final amount = FileFormatters.bytes(task.transferredBytes);
-    final byteProgress = task.direction == TransferDirection.upload
-        ? strings.uploadBytesSent(amount)
+    final retry = showsBytes && !uploading ? null : retrySeconds;
+    final amount = FileFormatters.bytes(
+      uploading && task.sizeBytes > 0
+          ? task.transferredBytes.clamp(0, task.sizeBytes).toInt()
+          : task.transferredBytes,
+    );
+    final byteProgress = uploading
+        ? (size.isEmpty
+              ? strings.uploadBytesSent(amount)
+              : strings.uploadBytesOfTotal(amount, size))
         : size.isEmpty && task.transferredBytes > 0
         ? strings.downloadBytesReceived(amount)
         : strings.downloadBytesOfTotal(amount, size.isEmpty ? '0 B' : size);
+    final String? statusMessage;
+    if (!showsBytes) {
+      statusMessage = _transferMessage(strings, task);
+    } else if (!uploading) {
+      statusMessage = null;
+    } else if (retry != null) {
+      statusMessage = retry > 0
+          ? '${strings.uploadWaitingDiscord} · ${strings.retryIn(retry)}'
+          : strings.uploadWaitingDiscord;
+    } else if (task.message == strings.generatingVideoPreview ||
+        task.message == strings.finalizingUpload) {
+      statusMessage = task.message;
+    } else if (awaitingConfirmation) {
+      statusMessage = strings.uploadAwaitingConfirmation;
+    } else if (uploadStalled) {
+      statusMessage = strings.uploadNoRecentProgress;
+    } else if (task.transferredBytes == 0) {
+      statusMessage = strings.transferPreparing;
+    } else {
+      statusMessage = null;
+    }
 
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
@@ -357,19 +418,19 @@ class _ProgressBody extends StatelessWidget {
           ),
         const SizedBox(height: 9),
         Text(
-          retry != null
-              ? strings.retryIn(retry)
-              : showsBytes
+          showsBytes
               ? byteProgress
+              : retry != null
+              ? strings.retryIn(retry)
               : strings.transferProgress(percent, size),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor),
         ),
-        if (!showsBytes) ...[
+        if (uploading || statusMessage != null) ...[
           const SizedBox(height: 4),
           _ProgressMessage(
-            text: _transferMessage(strings, task),
+            text: statusMessage ?? '',
             style: messageStyle,
             isRetrying: retry != null,
           ),
@@ -515,12 +576,15 @@ class _TerminalContent extends StatelessWidget {
       children: [
         Icon(icon, size: 48, color: color),
         const SizedBox(height: 10),
-        Text(
-          message,
-          maxLines: 3,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor),
+        Tooltip(
+          message: message,
+          child: Text(
+            message,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor),
+          ),
         ),
       ],
     );

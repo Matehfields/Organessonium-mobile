@@ -234,6 +234,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   String? _viewItemsCacheQuery;
   FileSortField? _viewItemsCacheSortField;
   final List<TransferTask> _transfers = [];
+  final _entryChangeRetries = <String, Future<void> Function()>{};
   List<PersistentTransferState> _persistentTransfers = [];
   final Map<String, CancelToken> _cancelTokens = {};
   final Map<String, String> _foregroundTimeoutReasons = {};
@@ -248,6 +249,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Object? _initialRootRead;
   Future<void>? _startupMetadataScanTask;
   final _indexAuditProgress = ValueNotifier<MaintenanceAuditProgress?>(null);
+  String? _indexAuditError;
   bool _metadataRescanRequested = false;
   bool _startupSerialHydrationAttempted = false;
   final Map<String, PendingDeletionBatch> _pendingDeletionBatches = {};
@@ -2049,6 +2051,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _startupIndexTask = null;
     _startupMetadataScanTask = null;
     _indexAuditProgress.value = null;
+    _indexAuditError = null;
     _metadataRescanRequested = false;
     _startupSerialHydrationAttempted = false;
     _pendingRemoteSerialHashes.clear();
@@ -2394,6 +2397,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       !phoneUploadVerification &&
       !readOnlyPhoneVerification;
   bool get indexAuditRunning => _indexAuditProgress.value != null;
+  String? get indexAuditError => _indexAuditError;
   ValueListenable<MaintenanceAuditProgress?> get indexAuditProgress =>
       _indexAuditProgress;
 
@@ -2414,6 +2418,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (audit) {
       _metadataRescanRequested = true;
+      _indexAuditError = null;
       _indexAuditProgress.value ??= const MaintenanceAuditProgress();
     }
     if (_startupMetadataScanTask != null) {
@@ -2455,12 +2460,14 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
                       return;
                     }
                     if (!runAudit) continue;
-                    if (!readOnlyPhoneVerification &&
-                        discord is SharedStorageTransport) {
-                      await (discord as SharedStorageTransport)
-                          .recoverSharedStorage(_persistentTransfers);
-                    }
                     final revision = _librarySummaryRevision;
+                    final previousAudit = latestIndexAudit;
+                    bool busyWithLibraryWork() =>
+                        _busy ||
+                        _pendingEntryChanges.isNotEmpty ||
+                        _serverLoading ||
+                        _backupRunning ||
+                        _cancelTokens.isNotEmpty;
                     final metadataSnapshot =
                         !readOnlyPhoneVerification &&
                             discord is DiscordMaintenanceStorage
@@ -2488,16 +2495,35 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
                             _notificationDisposed ||
                             !identical(discord, _discord) ||
                             revision != _librarySummaryRevision ||
-                            _offline ||
-                            _busy ||
-                            _pendingEntryChanges.isNotEmpty ||
-                            _serverLoading ||
-                            _backupRunning ||
-                            _cancelTokens.isNotEmpty,
+                            _offline,
+                        shouldDeferRepairs: busyWithLibraryWork,
                       );
                       if (!_notificationDisposed &&
                           identical(discord, _discord)) {
+                        if (identical(previousAudit, latestIndexAudit)) {
+                          _indexAuditError = _messages.indexAuditInterrupted;
+                        }
+                        if (!_metadataRescanRequested) {
+                          _indexAuditProgress.value = null;
+                        }
                         notifyListeners();
+                      }
+                    }
+                    if (!_notificationDisposed &&
+                        identical(discord, _discord) &&
+                        !_offline &&
+                        !busyWithLibraryWork() &&
+                        !readOnlyPhoneVerification &&
+                        discord is SharedStorageTransport) {
+                      try {
+                        await (discord as SharedStorageTransport)
+                            .recoverSharedStorage(_persistentTransfers);
+                      } catch (error, stackTrace) {
+                        await _debugLog.log(
+                          'maintenance.shared_recovery_error',
+                          error: error,
+                          stackTrace: stackTrace,
+                        );
                       }
                     }
                   } while (_metadataRescanRequested && !_offline);
@@ -2505,6 +2531,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
               ),
             )
             .catchError((Object error, StackTrace stackTrace) {
+              if (!_notificationDisposed &&
+                  identical(discord, _discord) &&
+                  _indexAuditProgress.value != null) {
+                _indexAuditError = _messageFrom(error);
+              }
               return _debugLog.log(
                 'maintenance.error',
                 error: error,
@@ -2702,7 +2733,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
             if (metadataSnapshot != null &&
                 mapping != null &&
                 mapping.threadId.isNotEmpty) {
-              for (final entry in read?.entries ?? const <OrganessoniumFile>[]) {
+              for (final entry
+                  in read?.entries ?? const <OrganessoniumFile>[]) {
                 metadataSnapshot.observeEntry(entry);
               }
               metadataSnapshot.finishUnit();
@@ -3034,8 +3066,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (Platform.isAndroid) {
       await _galleryBackupService?.stopWatching();
       await _galleryBackupCompletion?.future;
-      final cleared = await const MethodChannel('organessonium/app_data')
-          .invokeMethod<bool>('clearUserData');
+      final cleared = await const MethodChannel(
+        'organessonium/app_data',
+      ).invokeMethod<bool>('clearUserData');
       if (cleared != true) throw StateError(_messages.signOutClearFailed);
       return;
     }
@@ -6053,6 +6086,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     PreviewLoadPriority priority = PreviewLoadPriority.distant,
     double order = double.maxFinite,
     bool allowLocalSource = false,
+    bool allowOriginalDownload = true,
   }) {
     final classification = _classifyFile(file);
     if (!performanceProfile.previewsEnabled ||
@@ -6068,7 +6102,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final taskKey =
         '$_encryptionKeyRevision:${file.id}:$payloadIdentity:$previewVersion'
         ':${file.encryption.keyId}:${file.encryption.salt}'
-        ':${allowLocalSource ? 'source' : 'remote'}';
+        ':${allowLocalSource ? 'source' : 'remote'}'
+        '${allowOriginalDownload ? '' : ':thumbnail-only'}';
     return _previewCoordinator.request(
       key: taskKey,
       priority: priority,
@@ -6078,7 +6113,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
           _findLocalThumbnail(file, allowLocalSource: allowLocalSource),
       remoteLoad: (cancelToken) => DiscordRateLimiter.withPriority(
         DiscordRequestPriority.thumbnail,
-        () => _downloadThumbnail(file, cancelToken: cancelToken),
+        () => _downloadThumbnail(
+          file,
+          cancelToken: cancelToken,
+          allowOriginalDownload: allowOriginalDownload,
+        ),
       ),
     );
   }
@@ -6146,6 +6185,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Future<String?> _downloadThumbnail(
     OrganessoniumFile file, {
     required CancelToken cancelToken,
+    required bool allowOriginalDownload,
   }) async {
     if (cancelToken.isCancelled || !_settings.isConfigured || _demoMode) {
       return null;
@@ -6178,7 +6218,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       PreviewDiagnostics.instance.event('metadata.thumbnail_hydration');
       current = await loadEntryDetails(current);
       if (cancelToken.isCancelled || !identical(storage, _discord)) return null;
-      final cached = await _findLocalThumbnail(current, allowLocalSource: false);
+      final cached = await _findLocalThumbnail(
+        current,
+        allowLocalSource: false,
+      );
       if (cached != null) return cached;
       if (canReadSerialPreview &&
           current.thumbnailRef == null &&
@@ -6197,7 +6240,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       }
       const maxImplicitOriginalBytes = 8 * 1024 * 1024;
       String? localSource;
-      if (current.sizeBytes <= 0 ||
+      if (!allowOriginalDownload ||
+          current.sizeBytes <= 0 ||
           current.sizeBytes > maxImplicitOriginalBytes) {
         final cached = current.cacheLocalPath.isNotEmpty
             ? current.cacheLocalPath
@@ -6634,16 +6678,18 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     required TransferDirection direction,
     required String activeMessage,
     required String completedMessage,
+    String? transferId,
     required Future<T> Function(String transferId, void Function() checkSession)
     run,
   }) async {
     if (changes.keys.any(_pendingEntryChanges.containsKey)) {
       throw StateError(_messages.entryChangeInProgress);
     }
-    final id = _uuid.v4();
+    final id = transferId ?? _uuid.v4();
     final scope = _transferStorageScope;
     final discord = _discord;
     final operation = Object();
+    _entryChangeRetries.remove(id);
     void checkSession() {
       if (_notificationDisposed ||
           !identical(discord, _discord) ||
@@ -6655,15 +6701,23 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     for (final entry in changes.entries) {
       _pendingEntryChanges[entry.key] = (operation, entry.value);
     }
-    _addTransfer(
-      TransferTask.create(
-        id: id,
-        title: title,
-        direction: direction,
-      ).copyWith(status: TransferStatus.active, message: activeMessage),
-      announce: false,
-      notify: false,
-    );
+    if (transferId == null) {
+      _addTransfer(
+        TransferTask.create(
+          id: id,
+          title: title,
+          direction: direction,
+        ).copyWith(status: TransferStatus.active, message: activeMessage),
+        announce: false,
+        notify: false,
+      );
+    } else {
+      _updateTransfer(
+        id,
+        status: TransferStatus.active,
+        message: activeMessage,
+      );
+    }
     _invalidatePendingEntryViews();
     try {
       final result = discord is DiscordRestStorageService
@@ -6680,7 +6734,21 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       );
       return result;
     } catch (error) {
-      if (!_notificationDisposed) {
+      if (!_notificationDisposed &&
+          identical(discord, _discord) &&
+          scope == _transferStorageScope) {
+        _entryChangeRetries[id] = () async {
+          checkSession();
+          await _trackEntryChange(
+            transferId: id,
+            changes: changes,
+            title: title,
+            direction: direction,
+            activeMessage: activeMessage,
+            completedMessage: completedMessage,
+            run: run,
+          );
+        };
         _updateTransfer(
           id,
           status: TransferStatus.error,
@@ -6797,8 +6865,13 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (files.isEmpty) return 0;
     final service = _trash;
     final discord = _requireDiscord();
+    final changes = <String, OrganessoniumFile?>{
+      for (final file in files) file.id: null,
+    };
+    List<OrganessoniumFile>? selectedEntries;
+    var completed = 0;
     return _trackEntryChange(
-      changes: {for (final file in files) file.id: null},
+      changes: changes,
       title: files.length == 1
           ? files.first.name
           : _messages.itemCount(files.length),
@@ -6810,10 +6883,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
           ? _messages.transferRestored
           : _messages.transferTrashed,
       run: (transferId, checkSession) async {
-        final selected = await service.topLevelSelection(files);
+        final selected = selectedEntries ??= await service.topLevelSelection(
+          files,
+        );
         checkSession();
-        var count = 0;
-        for (final entry in selected) {
+        for (final entry in selected.skip(completed)) {
           ++_librarySummaryRevision;
           for (final id in {entry.parentFolderId, organessoniumTrashFolderId}) {
             _folderMutationRevisions.update(
@@ -6911,10 +6985,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
             ],
             background: true,
           );
-          count++;
-          _updateTransfer(transferId, progress: count / selected.length);
+          changes.remove(entry.id);
+          _updateTransfer(transferId, progress: ++completed / selected.length);
         }
-        return count;
+        return completed;
       },
     );
   }
@@ -7444,6 +7518,15 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   bool canResumeTransfer(String id) {
+    if (_entryChangeRetries.containsKey(id)) return true;
+    final deletion = _pendingDeletionBatches[id];
+    if (deletion != null &&
+        !deletion.needsConfirmation &&
+        _transfers.any(
+          (task) => task.id == id && task.status == TransferStatus.error,
+        )) {
+      return true;
+    }
     final checkpoint = _transferManager.stateFor(id);
     return checkpoint != null &&
         !id.startsWith('gallery-') &&
@@ -7462,6 +7545,14 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> resumeTransfer(String id) async {
     if (!canResumeTransfer(id)) return;
     _ensureConfiguredForNetwork();
+    if (_entryChangeRetries[id] case final retry?) {
+      await retry();
+      return;
+    }
+    if (_pendingDeletionBatches.containsKey(id)) {
+      await _resumePendingDeletions();
+      return;
+    }
     final checkpoint = _transferManager.stateFor(id)!;
     if (checkpoint.transferType == PersistentTransferType.upload) {
       await uploadFile(File(checkpoint.sourcePath), resumeTransferId: id);
@@ -7530,6 +7621,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         .map((task) => task.id)
         .toSet();
     for (final id in clearedIds) {
+      _entryChangeRetries.remove(id);
       final batch = _pendingDeletionBatches[id];
       if (batch == null) continue;
       _clearedDeletionHistoryIds.add(id);
@@ -7592,6 +7684,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _cancelTransfersForStorageChange() {
+    _entryChangeRetries.clear();
     for (final token in _cancelTokens.values) {
       token.cancel();
     }

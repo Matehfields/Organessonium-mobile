@@ -257,6 +257,7 @@ class _Fixture extends AppState {
     PreviewLoadPriority priority = PreviewLoadPriority.distant,
     double order = double.maxFinite,
     bool allowLocalSource = false,
+    bool allowOriginalDownload = true,
   }) {
     requests.add(file.id);
     return _previews.request(
