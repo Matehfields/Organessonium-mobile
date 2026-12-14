@@ -1058,7 +1058,13 @@
   "uploadStalled": "The upload stopped making progress. Retry to continue from the saved transfer.",
   "@uploadStalled": {"description":"Recoverable error when a running upload stops making progress."},
   "@indexAuditTitle": {"description": "Heading of the server index verification report."},
-  "indexAuditRun": "Check now",
+  "indexAuditRun": "Check again",
+  "indexAuditRepairingSerials": "Reconciling verified folder serials…",
+  "@indexAuditRepairingSerials": {"description": "Phase while checking and repairing each confirmed serial."},
+  "indexAuditRepairedSerials": "Serials corrected",
+  "@indexAuditRepairedSerials": {"description": "Number of repaired serial generations confirmed on the server."},
+  "indexAuditPendingSerials": "Serials pending verification",
+  "@indexAuditPendingSerials": {"description": "Number of folder serials whose reconciliation was deferred."},
   "@indexAuditRun": {"description": "Button to request the server index audit."},
   "indexAuditRunning": "Checking server indexes and files…",
   "@indexAuditRunning": {"description": "Status while the server index audit is running."},
@@ -1465,6 +1471,12 @@
   "@noRecentMessage": {
     "description": "Text for no recent message in settings, transfer history and file previews."
   },
+  "audioPlay": "Play",
+  "@audioPlay": {"description": "Button to play the audio preview."},
+  "audioPause": "Pause",
+  "@audioPause": {"description": "Button to pause the audio preview."},
+  "audioSeek": "Playback position",
+  "@audioSeek": {"description": "Accessibility label for the audio seek slider."},
   "retry": "Retry",
   "@retry": {
     "description": "Text for retry in settings, transfer history and file previews."
@@ -1709,7 +1721,7 @@
   "@readingLocalSerials": {
     "description": "Text for reading local serials in the library summary and file counts."
   },
-  "storageUsed": "Storage used",
+  "storageUsed": "Server storage",
   "@storageUsed": {
     "description": "Drawer caption before the total storage size."
   },

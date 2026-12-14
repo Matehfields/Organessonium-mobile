@@ -27,10 +27,12 @@ class DiscordMessageDto {
     required this.content,
     required this.authorIsBot,
     required this.attachments,
+    this.editedTimestamp,
   });
 
   final String id;
   final String content;
+  final String? editedTimestamp;
   final bool authorIsBot;
   final List<DiscordAttachmentDto> attachments;
 
@@ -39,6 +41,7 @@ class DiscordMessageDto {
     return DiscordMessageDto(
       id: json['id']?.toString() ?? '',
       content: json['content']?.toString() ?? '',
+      editedTimestamp: json['edited_timestamp']?.toString(),
       authorIsBot: author is Map && author['bot'] == true,
       attachments: ((json['attachments'] as List?) ?? const [])
           .whereType<Map>()

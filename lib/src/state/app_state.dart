@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
@@ -122,6 +123,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     organessoniumSynchronizedRootFolderId,
     organessoniumTrashFolderId,
     favoritesSerialId,
+    storageJournalFolderId,
   };
   static const String _customRecoveryFileName =
       'organessonium-recovery.organessonium-key';
@@ -733,6 +735,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
             expectedSha256: normalizedHash.isEmpty ? null : normalizedHash,
           );
           if (bytes == null ||
+              (normalizedHash.isNotEmpty &&
+                  sha256.convert(bytes).toString() != normalizedHash) ||
               !identical(discord, _discord) ||
               _notificationDisposed) {
             return null;
@@ -956,8 +960,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
           if (reconciled != null) {
             serial = await _folderSerialRepository.loadFolder(id);
           }
-        } else if (descriptor == null) {
-          // Opening a legacy folder can rebuild its index on demand.
+        } else if (descriptor == null && index[id] != null) {
+          // A mapped folder without a published generation is still pending.
           allSerialsVerified = false;
         }
       } catch (error, stackTrace) {
@@ -1008,7 +1012,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     await _restoreCachedLibrarySummary(
       readFolder: readFolder,
       requireTrash: index[organessoniumTrashFolderId] != null,
-      verified: () => allSerialsVerified,
+      requireSynchronized: index[organessoniumSynchronizedRootFolderId] != null,
+      verified: () => allSerialsVerified && isCurrent(),
     );
     if (!isCurrent()) return;
     _librarySummaryLoading = false;
@@ -1017,33 +1022,6 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
     if (catalog.containsKey(favoritesSerialId)) {
       await readFolder(favoritesSerialId, '/', null);
-    }
-    final pending = [
-      if (index[organessoniumSynchronizedRootFolderId] != null)
-        (
-          id: organessoniumSynchronizedRootFolderId,
-          path: organessoniumSynchronizedRootPath,
-          folder: null as OrganessoniumFile?,
-        ),
-    ];
-    final visited = <String>{};
-    for (var offset = 0; offset < pending.length && isCurrent(); offset++) {
-      final target = pending[offset];
-      if (!visited.add(target.id)) continue;
-      final serial = await readFolder(target.id, target.path, target.folder);
-      if (serial == null) continue;
-      for (final child in serial.children) {
-        if (child.isFolder && child.parentFolderId == target.id) {
-          pending.add((
-            id: child.id,
-            path: PathRules.childPath(
-              parentPath: target.path,
-              childName: child.name,
-            ),
-            folder: child.toFile(parentPath: target.path),
-          ));
-        }
-      }
     }
     final remaining = catalog.keys
         .where((id) => !reads.containsKey(id))
@@ -1064,7 +1042,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _restoreCachedLibrarySummary({
     bool reportProgress = false,
-    bool requireTrash = true,
+    bool requireTrash = false,
+    bool requireSynchronized = false,
     bool Function()? verified,
     Future<FolderSerial?> Function(
       String id,
@@ -1078,6 +1057,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final session = _remoteSerialCatalogVersion;
     final revision = _librarySummaryRevision;
     final hidden = Set<String>.of(_pendingDeletedIds);
+    final visitedFolders = <String>{};
     final tally = LibrarySummaryAccumulator();
     final progress = Stopwatch()..start();
     var allFoldersRead = true;
@@ -1123,58 +1103,41 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
 
-    Future<int> countFolder(FolderSerial serial, String path) async {
-      if (!isCurrent()) return 0;
+    Future<void> countFolder(FolderSerial serial, String path) async {
+      if (!isCurrent() || !visitedFolders.add(serial.folderId)) return;
       if (!LibrarySearchCatalog.excludedFolders.contains(serial.folderId)) {
         _searchCatalog.remember(serial);
       }
-      var directFiles = 0;
-      var directBytes = 0;
-      var descendantBytes = 0;
-      var excluded = false;
-      var missingChild = false;
+      storageBytes += serial.aggregate.totalBytes;
       final folders = <FolderSerialEntry>[];
       var processed = 0;
       for (final entry in serial.children) {
         if (++processed % 512 == 0) {
           await Future<void>.delayed(Duration.zero);
-          if (!isCurrent()) return 0;
+          if (!isCurrent()) return;
         }
-        if (!entry.isFolder) directFiles++;
+        if (_libraryExcludedSerialIds.contains(entry.id)) continue;
         if (entry.parentFolderId != serial.folderId ||
-            _libraryExcludedSerialIds.contains(entry.id) ||
-            hidden.contains(entry.id) ||
-            !tally.add(entry.toFile(parentPath: path))) {
-          excluded = true;
+            hidden.contains(entry.id)) {
+          allFoldersRead = false;
           continue;
         }
-        if (entry.isFolder) {
+        if (!tally.add(entry.toFile(parentPath: path))) {
+          allFoldersRead = false;
+        } else if (entry.isFolder) {
           folders.add(entry);
-        } else {
-          directBytes += entry.sizeBytes;
         }
       }
-
-      // OSER v3 may omit the size of each file. A matching direct aggregate
-      // supplies those bytes now, while recursive totals are folded below.
-      final aggregate = serial.aggregate;
-      final directAggregate =
-          !excluded && directFiles > 0 && aggregate.fileCount == directFiles;
-      final ownBytes = directAggregate
-          ? max(directBytes, aggregate.totalBytes)
-          : directBytes;
-      storageBytes += ownBytes;
       publishProgress();
 
-      final batchSize = readFolder == null ? 1 : 3;
+      const batchSize = 3;
       for (
         var offset = 0;
         offset < folders.length && isCurrent();
         offset += batchSize
       ) {
-        final batch = folders.skip(offset).take(batchSize);
         final loaded = await Future.wait(
-          batch.map((entry) async {
+          folders.skip(offset).take(batchSize).map((entry) async {
             final childPath = PathRules.childPath(
               parentPath: path,
               childName: entry.name,
@@ -1187,39 +1150,36 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         );
         for (final (child, childPath) in loaded) {
           if (child == null) {
-            missingChild = true;
             allFoldersRead = false;
           } else {
-            descendantBytes += await countFolder(child, childPath);
+            await countFolder(child, childPath);
           }
         }
       }
-      final knownBytes = ownBytes + descendantBytes;
-      if (excluded || directAggregate || (directFiles == 0 && !missingChild)) {
-        return knownBytes;
-      }
-      final resolved = max(knownBytes, aggregate.totalBytes);
-      storageBytes += resolved - knownBytes;
-      publishProgress();
-      return resolved;
     }
 
     await countFolder(root, '/');
     if (!isCurrent()) return;
-    final trash = await read(
-      organessoniumTrashFolderId,
-      organessoniumTrashPath,
-      null,
-    );
-    if (trash != null) await countFolder(trash, organessoniumTrashPath);
+    for (final (id, path, mustExist) in [
+      (organessoniumTrashFolderId, organessoniumTrashPath, requireTrash),
+      (
+        organessoniumSynchronizedRootFolderId,
+        organessoniumSynchronizedRootPath,
+        requireSynchronized,
+      ),
+    ]) {
+      final serial = await read(id, path, null);
+      if (serial != null) {
+        await countFolder(serial, path);
+      } else if (mustExist) {
+        allFoldersRead = false;
+      }
+    }
     if (isCurrent()) {
       tally.totalBytes = storageBytes;
       _setLibrarySummary(
         tally.toSummary(),
-        complete:
-            (verified?.call() ?? true) &&
-            allFoldersRead &&
-            (trash != null || !requireTrash),
+        complete: (verified?.call() ?? true) && allFoldersRead,
       );
     }
   }
@@ -1358,6 +1318,22 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
               error: error,
             );
           }
+          if (!confirmedMutation && cached != null) {
+            final identities = {
+              for (final entry in remote)
+                libraryEntryIdentity(entry.isFolder, entry.id),
+            };
+            if (cached.children.any(
+              (child) =>
+                  !_libraryExcludedSerialIds.contains(child.id) &&
+                  !_pendingDeletedIds.contains(child.id) &&
+                  !identities.contains(
+                    libraryEntryIdentity(child.isFolder, child.id),
+                  ),
+            )) {
+              return read;
+            }
+          }
           final knownFolder =
               folder ??
               _files
@@ -1384,28 +1360,17 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
               : folderId == organessoniumSynchronizedRootFolderId
               ? 'synchronized'
               : knownFolder?.name ?? cached?.folderName ?? folderId;
-          final knownChildAggregates = <String, FolderSerialAggregate>{};
-          for (final child in remote.where((entry) => entry.isFolder)) {
-            if (!_loadedFolderIds.contains(child.id)) continue;
-            final childSerial = await _folderSerialRepository.loadFolder(
-              child.id,
-            );
-            if (childSerial != null) {
-              knownChildAggregates[child.id] = childSerial.aggregate;
-            }
-          }
           if (!isCurrent()) return null;
           final result = await _serialIndexService.reconcileFolder(
             folderId: folderId,
             parentFolderId: parentFolderId,
             folderName: folderName,
             children: remote,
-            knownChildAggregates: knownChildAggregates,
             isCurrent: isCurrent,
           );
           if (!isCurrent()) return null;
           if (reportProgress) {
-            _updateSummaryFromFolderChange(result, folderPath);
+            _updateSummaryFromFolderChange(result);
           }
           if (result.changed &&
               PathRules.isInside(folderPath, organessoniumTrashPath)) {
@@ -1477,8 +1442,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     bool confirmedMutation = false,
     FolderIndexEntry? verifiedMapping,
   }) {
-    if (readOnlyPhoneVerification &&
-        !(phoneUploadVerification && confirmedMutation)) {
+    if (result.needsMetadata ||
+        (readOnlyPhoneVerification &&
+            !(phoneUploadVerification && confirmedMutation))) {
       return Future<void>.value();
     }
     final id = result.serial.folderId;
@@ -2264,7 +2230,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         .whenComplete(() {
           if (!identical(_startupIndexTask, task)) return;
           _startupIndexTask = null;
-          _scheduleBackgroundMaintenance(recoverPending: true);
+          _scheduleBackgroundMaintenance(
+            recoverPending: true,
+            audit: canRunIndexAudit,
+          );
         });
     _startupIndexTask = task;
     unawaited(task);
@@ -2577,295 +2546,355 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     MaintenanceMetadataSnapshot? metadataSnapshot,
   ) async {
     final discord = _discord;
-    if (discord == null || _offline) return;
-    final summaryRevision = _librarySummaryRevision;
+    if (discord is! DiscordRestStorageService ||
+        metadataSnapshot == null ||
+        _offline) {
+      return;
+    }
+    final revision = _librarySummaryRevision;
     final favoritesRevision = _favoritesRevision;
-    var allFoldersRead = true;
+    bool isCurrent() =>
+        identical(discord, _discord) && !_notificationDisposed && !_offline;
+    bool canRepair(String folderId) =>
+        isCurrent() &&
+        !readOnlyPhoneVerification &&
+        revision == _librarySummaryRevision &&
+        !_serverLoading &&
+        !_busy &&
+        !_backupRunning &&
+        _pendingEntryChanges.isEmpty &&
+        _cancelTokens.isEmpty &&
+        _pendingDeletionDrainFuture == null &&
+        !_pendingRemoteSerialHashes.containsKey(folderId);
+
+    String identity(OrganessoniumFile entry) =>
+        libraryEntryIdentity(entry.isFolder, entry.id);
+    bool isLibraryEntry(OrganessoniumFile entry) =>
+        !_libraryExcludedSerialIds.contains(entry.id);
+    final legacy = <String, OrganessoniumFile>{};
     FolderIndexManifest index;
+    var indexComplete = true;
     try {
-      index = discord is DiscordRestStorageService
-          ? await discord.readCompleteFolderIndex()
-          : await discord.loadFolderIndex();
+      index = await discord.readCompleteFolderIndex(
+        onLegacyEntry: (entry) {
+          if (!isLibraryEntry(entry)) return;
+          final key = identity(entry);
+          final existing = legacy[key];
+          final id = BigInt.tryParse(entry.namesMessageId);
+          final previous = BigInt.tryParse(existing?.namesMessageId ?? '');
+          if (existing == null ||
+              (id != null && (previous == null || id > previous))) {
+            legacy[key] = entry;
+          }
+        },
+      );
     } catch (error, stackTrace) {
-      allFoldersRead = false;
+      indexComplete = false;
+      legacy.clear();
       await _debugLog.log(
-        'serial.startup_catalog_partial',
+        'serial.audit.catalog_partial',
         error: error,
         stackTrace: stackTrace,
       );
       index = await discord.loadFolderIndex();
     }
-    final canRepair = allFoldersRead && !readOnlyPhoneVerification;
-    metadataSnapshot?.beginPhase(
-      MaintenanceAuditPhase.readingMetadata,
-      total: index.entries.values
-          .where(
-            (mapping) =>
-                mapping.threadId.isNotEmpty &&
-                !mapping.isFavorites &&
-                mapping.folderId != storageJournalFolderId,
-          )
-          .length,
-    );
-    var allFavoriteSourcesRead = allFoldersRead;
-    var checkedDetachedMappings = false;
-    final favorites = <String, OrganessoniumFile>{};
-    final pending =
-        <
-          ({
-            String id,
-            String path,
-            OrganessoniumFile? folder,
-            bool countInLibrary,
-            bool live,
-          })
-        >[
-          (
-            id: organessoniumRootFolderId,
-            path: '/',
-            folder: null,
-            countInLibrary: true,
-            live: true,
-          ),
-          if (index[organessoniumTrashFolderId] != null)
-            (
-              id: organessoniumTrashFolderId,
-              path: organessoniumTrashPath,
-              folder: null,
-              countInLibrary: true,
-              live: false,
-            ),
-          if (index[organessoniumSynchronizedRootFolderId] != null)
-            (
-              id: organessoniumSynchronizedRootFolderId,
-              path: organessoniumSynchronizedRootPath,
-              folder: null,
-              countInLibrary: false,
-              live: true,
-            ),
-        ];
-    final visited = <String>{};
-    final tally = LibrarySummaryAccumulator();
-    var countedFolder = false;
-    final workers = performanceProfile.maxConcurrentPreviewLoads.clamp(1, 8);
 
-    while ((pending.isNotEmpty || !checkedDetachedMappings) &&
-        identical(discord, _discord) &&
-        !_notificationDisposed &&
-        !_offline) {
-      if (pending.isEmpty) {
-        checkedDetachedMappings = true;
-        for (final mapping in index.entries.values) {
+    final targets = index.entries.values
+        .where(
+          (mapping) =>
+              !mapping.isFavorites &&
+              mapping.folderId != storageJournalFolderId,
+        )
+        .toList(growable: false);
+    final mappingCounts = <String, int>{};
+    for (final mapping in targets) {
+      mappingCounts.update(
+        mapping.threadId,
+        (count) => count + 1,
+        ifAbsent: () => 1,
+      );
+    }
+    metadataSnapshot.beginPhase(
+      MaintenanceAuditPhase.readingMetadata,
+      total: targets.length,
+    );
+    final verified = <String, AuditedSerialFolder>{};
+    final workers = performanceProfile.maxConcurrentPreviewLoads.clamp(1, 4);
+    for (
+      var offset = 0;
+      offset < targets.length && isCurrent();
+      offset += workers
+    ) {
+      await Future.wait(
+        targets.skip(offset).take(workers).map((mapping) async {
           final id = mapping.folderId;
-          if (visited.contains(id) ||
-              id == favoritesSerialId ||
-              id == storageJournalFolderId ||
-              mapping.threadId.isEmpty) {
-            continue;
+          try {
+            if (mapping.threadId.isEmpty ||
+                mappingCounts[mapping.threadId] != 1) {
+              throw const FormatException(
+                'Folder index destination is ambiguous.',
+              );
+            }
+            verified[id] = await discord.readFolderForSerialAudit(
+              mapping,
+              onProgress: (scanned, _) =>
+                  metadataSnapshot.metadataPageRead(id, scanned),
+              onEntry: (entry) {
+                if (isLibraryEntry(entry)) metadataSnapshot.observeEntry(entry);
+              },
+            );
+          } catch (error, stackTrace) {
+            metadataSnapshot.markSerialPending(id);
+            await _debugLog.log(
+              'serial.audit.folder_pending',
+              fields: {'folderId': id},
+              error: error,
+              stackTrace: stackTrace,
+            );
+          } finally {
+            metadataSnapshot.finishUnit();
           }
-          pending.add((
-            id: id,
-            path: _folderPathById[id] ?? '/',
-            folder: null,
-            countInLibrary: false,
-            live: false,
-          ));
-        }
-      }
-      final batch = List.of(pending);
-      pending.clear();
-      for (var offset = 0; offset < batch.length; offset += workers) {
-        await Future.wait(
-          batch.skip(offset).take(workers).map((target) async {
-            if (!visited.add(target.id) || !identical(discord, _discord)) {
-              return;
-            }
-            _FolderMetadataRead? read;
-            final mapping = index[target.id];
-            try {
-              if (mapping != null) {
-                if (canRepair &&
-                    mapping.serialMessageId.isNotEmpty &&
-                    _remoteSerialCatalog[target.id]?.sha256 !=
-                        mapping.serialSha256) {
-                  try {
-                    await _ensureRemoteSerialCached(
-                      RemoteSerialDescriptor(
-                        serialId: target.id,
-                        sha256: mapping.serialSha256,
-                        messageId: mapping.serialMessageId,
-                      ),
-                    );
-                  } catch (error, stackTrace) {
-                    await _debugLog.log(
-                      'serial.audit.download_error',
-                      fields: {'folderId': target.id},
-                      error: error,
-                      stackTrace: stackTrace,
-                    );
-                  }
-                }
-                if (!identical(discord, _discord) || _notificationDisposed) {
-                  return;
-                }
-                read = await _reconcileFolderFromDiscord(
-                  folderId: target.id,
-                  folderPath: target.path,
-                  folder: target.folder,
-                  notify: target.id == _currentFolderId,
-                  reportProgress: false,
-                  allowPartial: true,
-                  requireCompleteRead: true,
-                  reconcileFavorites: false,
-                  metadataSnapshot: metadataSnapshot,
-                  auditOnly: !canRepair,
-                  verifiedMapping: canRepair ? mapping : null,
-                );
-              }
-            } catch (error, stackTrace) {
-              await _debugLog.log(
-                'serial.startup_folder_error',
-                fields: {'folderId': target.id, 'error': error.toString()},
-                stackTrace: stackTrace,
-              );
-            }
-            if (!identical(discord, _discord) || _notificationDisposed) return;
-            if (metadataSnapshot != null &&
-                mapping != null &&
-                mapping.threadId.isNotEmpty) {
-              for (final entry
-                  in read?.entries ?? const <OrganessoniumFile>[]) {
-                metadataSnapshot.observeEntry(entry);
-              }
-              metadataSnapshot.finishUnit();
-            }
-            if (read == null || read.error != null) {
-              if (target.countInLibrary) allFoldersRead = false;
-              if (target.live) allFavoriteSourcesRead = false;
-            }
-            FolderSerial? cached;
-            if (read == null || read.error != null) {
-              try {
-                cached = await _folderSerialRepository.loadFolder(target.id);
-              } catch (error) {
-                await _debugLog.log(
-                  'serial.startup_cached_folder_error',
-                  error: error,
-                );
-              }
-            }
-            if (read == null && cached == null) return;
-            final entries = <String, OrganessoniumFile>{
-              for (final child
-                  in cached?.children ?? const <FolderSerialEntry>[])
-                if (child.parentFolderId == target.id &&
-                    (read == null ||
-                        read.unreadableIds.contains(child.namesMessageId)))
-                  child.id: child.toFile(parentPath: target.path),
-              for (final entry in read?.entries ?? const <OrganessoniumFile>[])
-                entry.id: entry,
-            };
-            final cachedFileMessages = <String, String>{
-              for (final child
-                  in cached?.children ?? const <FolderSerialEntry>[])
-                if (!child.isFolder) child.id: child.namesMessageId,
-            };
-            var countedCachedFiles = 0;
-            var countedCachedBytes = 0;
-            if (target.countInLibrary) countedFolder = true;
-            for (final entry in entries.values) {
-              if (_libraryExcludedSerialIds.contains(entry.id) ||
-                  _pendingDeletedIds.contains(entry.id)) {
-                continue;
-              }
-              if (target.countInLibrary &&
-                  tally.add(entry) &&
-                  cachedFileMessages[entry.id] == entry.namesMessageId) {
-                countedCachedFiles++;
-                countedCachedBytes += entry.storedSizeBytes;
-              }
-              if (target.live && entry.favorite) favorites[entry.id] = entry;
-              if (entry.isFolder) {
-                pending.add((
-                  id: entry.id,
-                  path: PathRules.childPath(
-                    parentPath: target.path,
-                    childName: entry.name,
-                  ),
-                  folder: entry,
-                  countInLibrary: target.countInLibrary,
-                  live: target.live,
-                ));
-              }
-            }
-            // Older serials carry byte sizes only at folder level. Reuse the
-            // direct aggregate if all of those same file messages were counted.
-            if (cached != null &&
-                countedCachedFiles > 0 &&
-                countedCachedFiles == cachedFileMessages.length &&
-                countedCachedFiles == cached.aggregate.fileCount) {
-              tally.totalBytes += max(
-                0,
-                cached.aggregate.totalBytes - countedCachedBytes,
-              );
-            }
-            if (read?.error != null) {
-              await _debugLog.log(
-                'serial.startup_folder_partial',
-                fields: {'unreadable': read!.unreadableIds.length},
-                error: read.error,
-              );
-            }
-          }),
-        );
+        }),
+      );
+    }
+    if (!isCurrent()) return;
+
+    final entriesById = <String, List<OrganessoniumFile>>{};
+    for (final read in verified.values) {
+      read.entries.removeWhere((entry) => !isLibraryEntry(entry));
+      for (final entry in read.entries) {
+        entriesById.putIfAbsent(identity(entry), () => []).add(entry);
       }
     }
-    if (_notificationDisposed ||
-        !identical(discord, _discord) ||
-        _offline ||
-        summaryRevision != _librarySummaryRevision) {
+    for (final entry in legacy.values) {
+      metadataSnapshot.observeEntry(entry);
+      final destination = verified[entry.parentFolderId];
+      final key = identity(entry);
+      if (destination == null || entriesById.containsKey(key)) continue;
+      final supplemental = entry.isFolder
+          ? entry.copyWith(threadId: index[entry.id]?.threadId ?? '')
+          : entry;
+      destination.entries.add(supplemental);
+      entriesById[key] = [supplemental];
+    }
+    for (final read in verified.values) {
+      metadataSnapshot.record(
+        read.mapping.folderId,
+        read.mapping.threadId,
+        read.entries,
+      );
+    }
+
+    metadataSnapshot.beginPhase(
+      MaintenanceAuditPhase.repairingSerials,
+      total: verified.length,
+    );
+    for (final read in verified.values) {
+      if (!isCurrent()) return;
+      final id = read.mapping.folderId;
+      var checked = false;
+      try {
+        checked = await _reconcileAuditedSerial(
+          discord,
+          index,
+          read,
+          entriesById,
+          metadataSnapshot,
+          isCurrent: isCurrent,
+          canRepair: () => indexComplete && canRepair(id),
+        );
+      } catch (error, stackTrace) {
+        await _debugLog.log(
+          'serial.audit.repair_pending',
+          fields: {'folderId': id},
+          error: error,
+          stackTrace: stackTrace,
+        );
+      } finally {
+        if (!checked) metadataSnapshot.markSerialPending(id);
+        metadataSnapshot.finishUnit();
+      }
+    }
+
+    if (!isCurrent()) return;
+    await _restoreCachedLibrarySummary(
+      requireTrash: index[organessoniumTrashFolderId] != null,
+      requireSynchronized: index[organessoniumSynchronizedRootFolderId] != null,
+      verified: () =>
+          indexComplete &&
+          revision == _librarySummaryRevision &&
+          metadataSnapshot.serialsPending == 0,
+    );
+    final favoritesMapping = index[favoritesSerialId];
+    if (!isCurrent() ||
+        !indexComplete ||
+        favoritesMapping == null ||
+        favoritesMapping.serialMessageId.isEmpty ||
+        metadataSnapshot.serialsPending != 0 ||
+        !canRepair(favoritesSerialId) ||
+        favoritesRevision != _favoritesRevision) {
       return;
     }
-    if (countedFolder) {
-      _setLibrarySummary(tally.toSummary(), complete: allFoldersRead);
-    } else if (_completeLibrarySummary case final previous?) {
-      _setLibrarySummary(previous, complete: false);
-    }
-    notifyListeners();
-    final favoritesMapping = index[favoritesSerialId];
-    if (canRepair &&
-        allFavoriteSourcesRead &&
-        favoritesMapping != null &&
-        favoritesMapping.serialMessageId.isNotEmpty) {
-      bool favoritesAreCurrent() =>
-          identical(discord, _discord) &&
-          !_notificationDisposed &&
-          !_offline &&
-          summaryRevision == _librarySummaryRevision &&
-          favoritesRevision == _favoritesRevision;
-      if (!favoritesAreCurrent()) return;
-      final result = await _serialIndexService.rebuildFavorites(
-        favorites.values,
-        isCurrent: favoritesAreCurrent,
-      );
-      if (favoritesAreCurrent()) {
-        if (result.changed) {
-          _favoritesRevision++;
-          notifyListeners();
-        }
-        await _queueFolderSerialSync(
-          discord,
-          result,
-          verifiedMapping: favoritesMapping,
-        ).catchError((Object error, StackTrace stackTrace) {
-          return _debugLog.log(
-            'serial.favorites.sync_error',
-            error: error,
-            stackTrace: stackTrace,
-          );
-        });
+
+    final favorites = <OrganessoniumFile>[];
+    final visited = <String>{};
+    final live = [
+      organessoniumRootFolderId,
+      organessoniumSynchronizedRootFolderId,
+    ];
+    for (var offset = 0; offset < live.length; offset++) {
+      final id = live[offset];
+      if (!visited.add(id)) continue;
+      for (final entry
+          in verified[id]?.entries ?? const <OrganessoniumFile>[]) {
+        if (entry.favorite) favorites.add(entry);
+        if (entry.isFolder) live.add(entry.id);
       }
     }
+    bool favoritesAreCurrent() =>
+        canRepair(favoritesSerialId) && favoritesRevision == _favoritesRevision;
+    final result = await _serialIndexService.rebuildFavorites(
+      favorites,
+      isCurrent: favoritesAreCurrent,
+    );
+    if (favoritesAreCurrent()) {
+      if (result.changed) {
+        _favoritesRevision++;
+        notifyListeners();
+      }
+      await _queueFolderSerialSync(
+        discord,
+        result,
+        verifiedMapping: favoritesMapping,
+      );
+    }
+  }
+
+  Future<bool> _reconcileAuditedSerial(
+    DiscordRestStorageService discord,
+    FolderIndexManifest index,
+    AuditedSerialFolder read,
+    Map<String, List<OrganessoniumFile>> entriesById,
+    MaintenanceMetadataSnapshot snapshot, {
+    required bool Function() isCurrent,
+    required bool Function() canRepair,
+  }) async {
+    final mapping = read.mapping;
+    final id = mapping.folderId;
+    final folderRevision = _folderMutationRevisions[id] ?? 0;
+    bool isUnchanged() =>
+        isCurrent() &&
+        folderRevision == (_folderMutationRevisions[id] ?? 0) &&
+        !_pendingRemoteSerialHashes.containsKey(id);
+    if (!isUnchanged()) return false;
+
+    Future<void> showSerial(FolderSerial serial) async {
+      if (!isUnchanged()) return;
+      if (id == organessoniumRootFolderId ||
+          id == _currentFolderId ||
+          isFolderLoaded(id)) {
+        await _loadFolderSerial(
+          id,
+          _folderPathById[id] ?? '/',
+          preparedSerial: serial,
+          notify: id == _currentFolderId,
+        );
+      }
+      if (_trashFolderIds.contains(id)) _trashRevision++;
+    }
+
+    CachedFolderSerial? cached;
+    try {
+      cached = await _folderSerialRepository.loadCachedSerial(id);
+    } on MetadataCodecException {
+      if (mapping.serialMessageId.isEmpty) rethrow;
+    }
+    FolderSerial? previous = cached?.serial;
+    if (mapping.serialMessageId.isNotEmpty &&
+        (cached == null ||
+            cached.sha256 != mapping.serialSha256.toLowerCase())) {
+      final bytes = await discord.readPublishedAuditSerial(mapping);
+      previous = await _folderSerialRepository.installDownloadedSerial(
+        id,
+        bytes,
+        isCurrent: isUnchanged,
+      );
+      if (previous == null) return false;
+      await showSerial(previous);
+    }
+    if (!isUnchanged()) return false;
+
+    final owners = entriesById[libraryEntryIdentity(true, id)];
+    if (owners != null &&
+        owners.map((entry) => entry.parentFolderId).toSet().length > 1) {
+      return false;
+    }
+    final owner = owners?.first;
+    final result = await _serialIndexService.reconcileFolder(
+      folderId: id,
+      parentFolderId:
+          owner?.parentFolderId ??
+          previous?.parentFolderId ??
+          read.parentFolderId,
+      folderName:
+          owner?.name ??
+          previous?.folderName ??
+          (read.name.isEmpty ? id : read.name),
+      children: read.entries,
+      installLocally: false,
+    );
+    if (result.needsMetadata) return false;
+    if (!result.changed && mapping.serialMessageId.isNotEmpty) {
+      snapshot.markSerialChecked(id);
+      return true;
+    }
+    if (!canRepair()) return false;
+
+    final observed = {
+      for (final entry in read.entries)
+        libraryEntryIdentity(entry.isFolder, entry.id),
+    };
+    for (final child in previous?.children ?? const <FolderSerialEntry>[]) {
+      if (_libraryExcludedSerialIds.contains(child.id)) continue;
+      final key = libraryEntryIdentity(child.isFolder, child.id);
+      if (observed.contains(key)) continue;
+      final locations = entriesById[key];
+      if (locations != null &&
+          locations.length == 1 &&
+          locations.single.parentFolderId != id) {
+        continue;
+      }
+      if (!canRepair() ||
+          child.threadId.isEmpty ||
+          (child.isFolder && index[child.id] != null) ||
+          !await discord.isSerialAuditThreadMissing(child.threadId)) {
+        return false;
+      }
+    }
+
+    await discord.synchronizeSerials(
+      {id: result.bytes},
+      verifiedMapping: mapping,
+      auditedRevision: read.revision,
+      auditIsCurrent: canRepair,
+    );
+    if (!canRepair()) return false;
+    final published = (await discord.loadFolderIndex())[id];
+    if (published == null ||
+        published.threadId != mapping.threadId ||
+        published.serialMessageId.isEmpty ||
+        published.serialSha256.toLowerCase() != result.sha256) {
+      return false;
+    }
+    final installed = await _folderSerialRepository.installDownloadedSerial(
+      id,
+      result.bytes,
+      isCurrent: () => isUnchanged() && canRepair(),
+    );
+    if (installed == null || !isUnchanged()) return false;
+    await showSerial(installed);
+    snapshot.markSerialChecked(id, repaired: true);
+    return true;
   }
 
   List<OrganessoniumFile> get visibleItems {
@@ -3935,12 +3964,12 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _serverLoadMessageNotifier.value = _serverLoadMessage;
     notifyListeners();
 
+    final readWholeLibrary =
+        countEntireLibrary &&
+        verifyDeletedIds.isEmpty &&
+        !publishPendingDeletionChanges &&
+        !awaitSerialSync;
     try {
-      final readWholeLibrary =
-          countEntireLibrary &&
-          verifyDeletedIds.isEmpty &&
-          !publishPendingDeletionChanges &&
-          !awaitSerialSync;
       final discord = _discord;
       if (readWholeLibrary && discord != null) {
         final startup = _startupIndexTask;
@@ -4027,6 +4056,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       if (refreshEpoch == _refreshFromDiscordEpoch) {
         _serverLoading = false;
         _setBusy(false);
+        if (readWholeLibrary && canRunIndexAudit) requestIndexAudit();
       }
     }
   }
@@ -4050,6 +4080,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     LibraryStorageSummary summary, {
     required bool complete,
   }) {
+    if (!complete && _completeLibrarySummary != null) return;
     _completeLibrarySummary = complete ? summary : null;
     _partialLibrarySummary = complete ? null : summary;
     _serverItemCount = summary.totalItems;
@@ -6946,12 +6977,6 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
             ];
             _folderPathById.addAll(paths);
           }
-          _updateTrashSummary(
-            entry,
-            saved,
-            result.nestedAggregate,
-            restore: restore,
-          );
           _trashRevision++;
           _favoritesRevision++;
           _viewItemsCache = null;
@@ -6993,24 +7018,6 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
-  void _updateTrashSummary(
-    OrganessoniumFile oldEntry,
-    OrganessoniumFile saved,
-    FolderSerialAggregate nested, {
-    required bool restore,
-  }) {
-    final summary = _completeLibrarySummary;
-    // Moves between Files and Trash retain the same storage. Only a move
-    // across the separately counted synchronized tree changes these totals.
-    if (summary == null || !_isSynchronizedEntry(restore ? saved : oldEntry)) {
-      return;
-    }
-    _setCompleteLibrarySummary(
-      summary.adjustingSubtree(saved, nested, add: !restore),
-    );
-  }
-
-  /// Resolves the selected versions before enabling permanent deletion.
   Future<PermanentDeletionPlan> preparePermanentDeletion(
     List<OrganessoniumFile> files,
   ) async {
@@ -8127,7 +8134,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       _pendingRemoteSerialHashes[folderId] = result.sha256;
       if (folderId == organessoniumRootFolderId) _rootSerial = result.serial;
       final folderPath = _folderPathById[folderId] ?? file.path;
-      _updateSummaryFromFolderChange(result, folderPath);
+      _updateSummaryFromFolderChange(result);
       final favorites = <OrganessoniumFile>[
         for (final child in result.previous!.children)
           if (removedIds.contains(child.id) && child.favorite)
@@ -8170,23 +8177,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  void _updateSummaryFromFolderChange(
-    FolderSerialReconcileResult result,
-    String folderPath,
-  ) {
+  void _updateSummaryFromFolderChange(FolderSerialReconcileResult result) {
     final summary = _completeLibrarySummary;
     final previous = result.previous;
-    final path = PathRules.normalize(folderPath);
-    final synchronizedPath = PathRules.normalize(
-      organessoniumSynchronizedRootPath,
-    );
-    if (!result.changed ||
-        summary == null ||
-        previous == null ||
-        path == synchronizedPath ||
-        path.startsWith('$synchronizedPath/')) {
-      return;
-    }
+    if (!result.changed || summary == null || previous == null) return;
     _setCompleteLibrarySummary(
       summary.replacingFolderChildren(previous, result.serial),
     );

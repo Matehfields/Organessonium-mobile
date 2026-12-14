@@ -472,13 +472,13 @@ void main() {
       final child = adapter.addFile('child', folder.id, favorite: true);
       final sibling = adapter.addFolder('other-album', 'photos', 'Other');
       final siblingChild = adapter.addFile('other-photo', sibling.id);
-      final nested = await index.reconcileFolder(
+      await index.reconcileFolder(
         folderId: 'album',
         parentFolderId: 'photos',
         folderName: 'Album',
         children: [child],
       );
-      final siblingSerial = await index.reconcileFolder(
+      await index.reconcileFolder(
         folderId: sibling.id,
         parentFolderId: 'photos',
         folderName: sibling.name,
@@ -489,17 +489,13 @@ void main() {
         parentFolderId: 'root',
         folderName: 'Photos',
         children: [folder, sibling],
-        knownChildAggregates: {
-          folder.id: nested.serial.aggregate,
-          sibling.id: siblingSerial.serial.aggregate,
-        },
       );
       await index.rebuildFavorites([child]);
       final childJson = Map.of(await adapter.metadata(child));
       final moved = await trash.relocate(folder, restore: false);
       expect(await adapter.metadata(child), childJson);
-      expect((await repository.loadFolder('photos'))!.aggregate.fileCount, 1);
-      expect((await repository.loadFolder('trash'))!.aggregate.fileCount, 1);
+      expect((await repository.loadFolder('photos'))!.aggregate.fileCount, 0);
+      expect((await repository.loadFolder('trash'))!.aggregate.fileCount, 0);
       expect((await repository.loadFolder('album'))!.parentFolderId, 'trash');
       expect(trash.contains(child), isTrue);
       expect((await repository.loadFavorites())!.children, isEmpty);
@@ -592,7 +588,7 @@ void main() {
     () async {
       final folder = adapter.addFolder('album', 'trash', 'Album');
       final child = adapter.addFile('remaining', folder.id);
-      final nested = await index.reconcileFolder(
+      await index.reconcileFolder(
         folderId: folder.id,
         parentFolderId: 'trash',
         folderName: folder.name,
@@ -603,7 +599,6 @@ void main() {
         parentFolderId: 'root',
         folderName: 'trash',
         children: [folder],
-        knownChildAggregates: {folder.id: nested.serial.aggregate},
       );
       await expectLater(discord.deleteEntry(folder), throwsStateError);
       expect(adapter.deletedChannels, isEmpty);

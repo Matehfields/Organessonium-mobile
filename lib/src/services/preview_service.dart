@@ -7,7 +7,7 @@ import 'package:flutter/foundation.dart' show compute;
 import '../models/organessonium_file.dart';
 import '../utils/camera_raw.dart';
 
-enum PreviewKind { image, video, pdf, text, unsupported }
+enum PreviewKind { image, video, audio, pdf, text, unsupported }
 
 typedef TextPreviewContent = ({String text, bool truncated});
 
@@ -103,12 +103,30 @@ class PreviewService {
     '3gp',
   };
 
+  static const _audioExtensions = {
+    'mp3',
+    'm4a',
+    'aac',
+    'flac',
+    'wav',
+    'ogg',
+    'oga',
+    'opus',
+    'amr',
+    'mka',
+  };
+
   PreviewKind kindFor(OrganessoniumFile file) {
     final mime = file.mimeType.toLowerCase();
     if (_imageMimeTypes.contains(mime) ||
         _imageExtensions.contains(file.extension) ||
         cameraRawMimeTypes.containsKey(file.extension)) {
       return PreviewKind.image;
+    }
+    if (mime.startsWith('audio/') ||
+        (!mime.startsWith('video/') &&
+            _audioExtensions.contains(file.extension))) {
+      return PreviewKind.audio;
     }
     if (mime.startsWith('video/') ||
         _videoExtensions.contains(file.extension)) {

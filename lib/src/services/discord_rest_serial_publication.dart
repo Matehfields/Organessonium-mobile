@@ -7,6 +7,8 @@ extension _DiscordSerialPublication on DiscordRestStorageService {
     FolderIndexEntry base,
     Uint8List bytes, {
     required String folderName,
+    String? auditedRevision,
+    bool Function()? auditIsCurrent,
   }) {
     final hash = sha256.convert(bytes).toString();
     final generation = _trashDocumentHash({
@@ -25,8 +27,13 @@ extension _DiscordSerialPublication on DiscordRestStorageService {
             'name': folderName,
             'bytes': base64Encode(bytes),
             'nonce': newStorageId().substring(0, 24),
+            'auditRevision': ?auditedRevision,
           };
-      await _advanceSerialPublication(key, intent);
+      await _advanceSerialPublication(
+        key,
+        intent,
+        auditIsCurrent: auditIsCurrent,
+      );
     });
   }
 
@@ -42,7 +49,11 @@ extension _DiscordSerialPublication on DiscordRestStorageService {
         await store.exclusive(_trashMoveScope, () async {
           final intent = await store.read(_trashMoveScope, key);
           if (intent != null && !shouldYield()) {
-            await _advanceSerialPublication(key, intent);
+            await _advanceSerialPublication(
+              key,
+              intent,
+              auditIsCurrent: () => !shouldYield(),
+            );
           }
         });
       } catch (error, stackTrace) {
@@ -57,13 +68,24 @@ extension _DiscordSerialPublication on DiscordRestStorageService {
 
   Future<void> _advanceSerialPublication(
     String key,
-    Map<String, dynamic> intent,
-  ) async {
+    Map<String, dynamic> intent, {
+    bool Function()? auditIsCurrent,
+  }) async {
     final base = FolderIndexEntry.fromMappingJson(
       Map<String, dynamic>.from(intent['base'] as Map),
       namesMessageId: intent['baseMessage'] as String,
     );
     final hash = intent['sha256'] as String;
+    final auditRevision = intent['auditRevision'] as String?;
+    Future<void> verifyAuditRevision() async {
+      if (auditRevision != null &&
+          (auditIsCurrent?.call() == false ||
+              !await matchesSerialAuditHead(base, auditRevision) ||
+              auditIsCurrent?.call() == false)) {
+        throw _folderIndexRevisionConflict();
+      }
+    }
+
     final store = _shared.local;
     final channel = settings.serialChannelId.trim();
     final before = base.namesMessageId.isEmpty
@@ -80,6 +102,7 @@ extension _DiscordSerialPublication on DiscordRestStorageService {
       throw _folderIndexRevisionConflict();
     }
 
+    await verifyAuditRevision();
     var messageId = intent['messageId'] as String?;
     final sentAt = DateTime.tryParse(intent['sentAt']?.toString() ?? '');
     if (messageId == null && sentAt != null) {
@@ -126,7 +149,12 @@ extension _DiscordSerialPublication on DiscordRestStorageService {
       base.folderId,
       base.copyWith(serialMessageId: messageId, serialSha256: hash),
     );
-    await _installSerialReference(base, messageId: messageId, sha256: hash);
+    await _installSerialReference(
+      base,
+      messageId: messageId,
+      sha256: hash,
+      beforeWrite: auditRevision == null ? null : verifyAuditRevision,
+    );
     await store.remove(_trashMoveScope, key);
   }
 
@@ -178,12 +206,14 @@ extension _DiscordSerialPublication on DiscordRestStorageService {
     FolderIndexEntry base, {
     required String messageId,
     required String sha256,
+    Future<void> Function()? beforeWrite,
   }) async {
     final next = base.copyWith(
       serialMessageId: messageId,
       serialSha256: sha256,
     );
     if (base.namesMessageId.isEmpty || _legacyFolderIndexMessageId != null) {
+      await beforeWrite?.call();
       await _mutateFolderIndex((current) {
         final observed = current[base.folderId];
         if (observed == null || !_sameFolderIndexMapping(base, observed)) {
@@ -217,6 +247,7 @@ extension _DiscordSerialPublication on DiscordRestStorageService {
             if (_trashDocumentHash(latest.document) != revision) {
               throw _folderIndexRevisionConflict();
             }
+            await beforeWrite?.call();
           },
         );
       } on DiscordRestException catch (error) {

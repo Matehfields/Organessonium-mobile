@@ -31,7 +31,7 @@ extension _DiscordMaintenance on DiscordRestStorageService {
     var reusedFolderReads = 0;
     var duplicateRecords = 0;
     var wrongDestinations = 0;
-    var serialDifferences = 0;
+    var serialDifferences = metadataSnapshot?.serialsPending ?? 0;
     var unverified = 0;
     var completeRegistry = true;
 
@@ -132,7 +132,9 @@ extension _DiscordMaintenance on DiscordRestStorageService {
         );
       }
       if (shouldYield()) return;
-      if (mapping.serialMessageId.isEmpty) {
+      if (metadataSnapshot?.hasSerialOutcome(mapping.folderId) == true) {
+        // The repair pass already authenticated or flagged this generation.
+      } else if (mapping.serialMessageId.isEmpty) {
         serialDifferences++;
       } else if (complete) {
         try {
@@ -446,6 +448,11 @@ extension _DiscordMaintenance on DiscordRestStorageService {
       wrongDestinations: wrongDestinations,
       orphanRecords: orphanMetadata,
       serialDifferences: serialDifferences,
+      itemsFound:
+          metadataSnapshot?.itemsFound ??
+          references.files.length + references.folders.length,
+      serialsRepaired: metadataSnapshot?.serialsRepaired ?? 0,
+      serialsPending: metadataSnapshot?.serialsPending ?? 0,
       unverified: unverified,
       journalMessages:
           threads[index[storageJournalFolderId]?.threadId]?['message_count']

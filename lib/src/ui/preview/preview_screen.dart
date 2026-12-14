@@ -36,6 +36,7 @@ import '../../utils/file_formatters.dart';
 import '../widgets/file_action_sheet.dart';
 import '../widgets/file_icons.dart';
 import '../widgets/thumbnail_image.dart';
+import 'audio_preview.dart';
 import 'preview_image_return.dart';
 
 enum _MarkdownViewMode { rendered, source }
@@ -64,9 +65,10 @@ Route<void> previewRoute({
   bool readOnly = false,
   String? sourceCardId,
 }) {
-  final opensPhoto = PreviewService().kindFor(file) == PreviewKind.image;
+  final kind = PreviewService().kindFor(file);
+  final opensMedia = kind == PreviewKind.image || kind == PreviewKind.video;
   return _PreviewPageRoute(
-    opensPhoto: opensPhoto,
+    opensMedia: opensMedia,
     transitionDuration: const Duration(milliseconds: 250),
     reverseTransitionDuration: const Duration(milliseconds: 230),
     pageBuilder: (context, animation, secondaryAnimation) {
@@ -82,7 +84,7 @@ Route<void> previewRoute({
         return child;
       }
       final isPopping = animation.status == AnimationStatus.reverse;
-      if (opensPhoto && !isPopping) return child;
+      if (opensMedia && !isPopping) return child;
       final curved = CurvedAnimation(
         parent: animation,
         curve: Curves.easeOutQuart,
@@ -107,14 +109,14 @@ Route<void> previewRoute({
 
 class _PreviewPageRoute extends PageRouteBuilder<void> {
   _PreviewPageRoute({
-    required this.opensPhoto,
+    required this.opensMedia,
     required super.pageBuilder,
     required super.transitionsBuilder,
     required super.transitionDuration,
     required super.reverseTransitionDuration,
   });
 
-  final bool opensPhoto;
+  final bool opensMedia;
   bool _revealSource = false;
   ModalRoute<dynamic>? sourceRoute;
 
@@ -161,7 +163,7 @@ class _PreviewScreenState extends State<PreviewScreen>
   late final Listenable _pullMotion;
   late Listenable _sceneMotion;
   Animation<double>? _openingAnimation;
-  ({ui.Image image, PreviewCardDestination origin})? _openingPhoto;
+  ({ui.Image image, PreviewCardDestination origin})? _openingMedia;
   final _previewService = PreviewService();
   final _viewportKey = GlobalKey();
   final _imageViews = <String, _ImagePreviewState>{};
@@ -206,7 +208,7 @@ class _PreviewScreenState extends State<PreviewScreen>
     final route = ModalRoute.of(context);
     if (_openingAnimation == null &&
         route is _PreviewPageRoute &&
-        route.opensPhoto) {
+        route.opensMedia) {
       _openingAnimation = route.animation;
       _sceneMotion = Listenable.merge([_pullMotion, _openingAnimation]);
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -221,7 +223,7 @@ class _PreviewScreenState extends State<PreviewScreen>
         if (origin == null) return;
         final thumbnail = origin.cloneThumbnail();
         if (thumbnail != null) {
-          setState(() => _openingPhoto = (image: thumbnail, origin: origin));
+          setState(() => _openingMedia = (image: thumbnail, origin: origin));
         }
       });
     }
@@ -243,7 +245,7 @@ class _PreviewScreenState extends State<PreviewScreen>
       );
     }
     _disposeFlightSnapshots();
-    _openingPhoto?.image.dispose();
+    _openingMedia?.image.dispose();
     _landing.dispose();
     _pullOffset.dispose();
     _controller.dispose();
@@ -346,7 +348,7 @@ class _PreviewScreenState extends State<PreviewScreen>
                         ? 0
                         : reducedMotion
                         ? 1 - _landing.value
-                        : _openingPhoto == null
+                        : _openingMedia == null
                         ? _openingProgress
                         : _openingProgress < 1
                         ? 0
@@ -429,7 +431,7 @@ class _PreviewScreenState extends State<PreviewScreen>
           IgnorePointer(
             child: AnimatedBuilder(
               animation: _sceneMotion,
-              builder: (context, _) => _buildOpeningPhoto(),
+              builder: (context, _) => _buildOpeningMedia(),
             ),
           ),
           Positioned(
@@ -505,13 +507,13 @@ class _PreviewScreenState extends State<PreviewScreen>
   }
 
   ui.Image? _sourceThumbnail(OrganessoniumFile file) =>
-      file.id == widget.file.id ? _openingPhoto?.image : null;
+      file.id == widget.file.id ? _openingMedia?.image : null;
 
   String _cardIdFor(OrganessoniumFile file) =>
       file.id == widget.file.id ? widget.sourceCardId ?? file.id : file.id;
 
-  Widget _buildOpeningPhoto() {
-    final start = _openingPhoto;
+  Widget _buildOpeningMedia() {
+    final start = _openingMedia;
     final progress = _openingProgress;
     if (start == null || progress == 1) return const SizedBox.shrink();
     final pixels = Size(
@@ -872,11 +874,12 @@ class _PreviewScreenState extends State<PreviewScreen>
             distance: offset.abs(),
           ),
     };
-    nearby.removeWhere(
-      (_, item) =>
-          item.file.isHistoricalVersion ||
-          _previewService.kindFor(item.file) != PreviewKind.image,
-    );
+    nearby.removeWhere((_, item) {
+      final kind = _previewService.kindFor(item.file);
+      return item.file.isHistoricalVersion ||
+          (kind != PreviewKind.image &&
+              (kind != PreviewKind.video || item.distance != 0));
+    });
     _thumbnailLoads.removeWhere((id, request) {
       if (nearby.containsKey(id)) return false;
       request.handle.cancel();
@@ -1148,7 +1151,7 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
   VideoPlayerController? _videoController;
   VideoPlayback? _videoPlayback;
   CancelToken? _videoOpenToken;
-  CancelToken? _textDownloadToken;
+  CancelToken? _previewDownloadToken;
   int _videoLoadGeneration = 0;
   AppState? _state;
   String? _resolvedPath;
@@ -1196,8 +1199,11 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
     final kind = _previewService.kindFor(widget.file);
     if (!widget.active &&
         oldWidget.active &&
-        (kind == PreviewKind.video || _textDownloadToken != null)) {
+        (kind == PreviewKind.video ||
+            kind == PreviewKind.audio ||
+            _previewDownloadToken != null)) {
       _disposeVideoController();
+      if (kind == PreviewKind.audio) _release(oldWidget.file);
       _pathFuture = null;
       _loadScheduled = false;
     }
@@ -1237,11 +1243,15 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
           if (kind == PreviewKind.image) return _photoPlaceholder();
-          return ValueListenableBuilder<double>(
+          final loading = ValueListenableBuilder<double>(
             valueListenable: _previewDownloadProgress,
             builder: (context, progress, _) =>
                 _FullScreenPreviewProgressIndicator(progress: progress),
           );
+          final poster = kind == PreviewKind.video ? _thumbnailWidget() : null;
+          return poster == null
+              ? loading
+              : Stack(fit: StackFit.expand, children: [poster, loading]);
         }
         final previewError = snapshot.error;
         if (previewError != null || snapshot.data == null) {
@@ -1276,6 +1286,14 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
             onToggleControls: widget.onToggleControls,
             onPageScrollLockChanged: widget.onPageScrollLockChanged,
           ),
+          PreviewKind.audio =>
+            payload.videoController == null
+                ? fallback(onRetry: _retry)
+                : AudioPreview(
+                    controller: payload.videoController!,
+                    errorBuilder: (error) =>
+                        fallback(error: error, onRetry: _retry),
+                  ),
           PreviewKind.pdf => _PdfPreview(
             file: widget.file,
             path: path,
@@ -1295,6 +1313,13 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
   }
 
   Widget _photoPlaceholder() {
+    const pending = Center(
+      child: Icon(Icons.image_outlined, color: Colors.white54, size: 48),
+    );
+    return _thumbnailWidget(placeholder: pending) ?? pending;
+  }
+
+  Widget? _thumbnailWidget({Widget placeholder = const SizedBox.expand()}) {
     final thumbnail = widget.thumbnail;
     if (thumbnail != null) {
       return RawImage(
@@ -1303,18 +1328,15 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
         filterQuality: FilterQuality.low,
       );
     }
-    const pending = Center(
-      child: Icon(Icons.image_outlined, color: Colors.white54, size: 48),
-    );
     final provider = widget.thumbnailProvider;
-    if (provider == null) return pending;
+    if (provider == null) return null;
     return Image(
       image: provider,
       fit: BoxFit.contain,
       filterQuality: FilterQuality.low,
       frameBuilder: (_, child, frame, synchronous) =>
-          synchronous || frame != null ? child : pending,
-      errorBuilder: (_, _, _) => pending,
+          synchronous || frame != null ? child : placeholder,
+      errorBuilder: (_, _, _) => placeholder,
     );
   }
 
@@ -1341,11 +1363,13 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
   Future<_PreviewPayload> _loadPath() async {
     final videoGeneration = _videoLoadGeneration;
     final state = _state ?? AppScope.read(context);
-    final kind = _previewService.kindFor(widget.file);
+    final file = widget.file;
+    final kind = _previewService.kindFor(file);
+    final usesPlayer = kind == PreviewKind.video || kind == PreviewKind.audio;
     if (kind != PreviewKind.image) {
       await _waitForPresentation();
     }
-    if (kind == PreviewKind.video &&
+    if (usesPlayer &&
         (!mounted ||
             !widget.active ||
             videoGeneration != _videoLoadGeneration)) {
@@ -1376,19 +1400,21 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
       }
     }
     late final String path;
-    final textToken = kind == PreviewKind.text ? CancelToken() : null;
-    _textDownloadToken = textToken;
+    final previewToken = kind == PreviewKind.text || kind == PreviewKind.audio
+        ? CancelToken()
+        : null;
+    _previewDownloadToken = previewToken;
     try {
       path = await state.ensurePreviewCached(
-        widget.file,
-        cancelToken: textToken,
-        maxDownloadBytes: textToken == null
-            ? null
-            : PreviewService.maxTextPreviewBytes,
+        file,
+        cancelToken: previewToken,
+        maxDownloadBytes: kind == PreviewKind.text
+            ? PreviewService.maxTextPreviewBytes
+            : null,
         onProgress: kind == PreviewKind.image
             ? null
             : (progress, _) => _setPreviewDownloadProgress(
-                kind == PreviewKind.video ? progress * .9 : progress,
+                usesPlayer ? progress * .9 : progress,
               ),
       );
     } on AuthenticatedContentSizeMismatchException catch (error) {
@@ -1396,9 +1422,17 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
       _resolvedPathNeedsCleanup = true;
       rethrow;
     } finally {
-      if (identical(_textDownloadToken, textToken)) _textDownloadToken = null;
+      if (identical(_previewDownloadToken, previewToken)) {
+        _previewDownloadToken = null;
+      }
     }
-    if (kind == PreviewKind.video) {
+    if (usesPlayer) {
+      if (!mounted ||
+          !widget.active ||
+          videoGeneration != _videoLoadGeneration) {
+        await state.releasePreview(file, path);
+        throw StateError('Preview is closed.');
+      }
       _setPreviewDownloadProgress(0.9);
     }
     final payload = await _createPayloadForPath(path, kind);
@@ -1437,6 +1471,9 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
     PreviewKind kind, {
     bool cleanupOnRelease = false,
   }) async {
+    final generation = _videoLoadGeneration;
+    final file = widget.file;
+    final usesPlayer = kind == PreviewKind.video || kind == PreviewKind.audio;
     final cachedFile = File(path);
     if (!await cachedFile.exists()) {
       throw FileSystemException('Arquivo de preview nao encontrado.', path);
@@ -1445,19 +1482,26 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
     if (length <= 0) {
       throw FileSystemException('Arquivo de preview vazio.', path);
     }
-    if (_resolvedPath != path) {
-      _release(widget.file);
+    if (usesPlayer &&
+        (!mounted || !widget.active || generation != _videoLoadGeneration)) {
+      await _state?.releasePreview(file, path, force: cleanupOnRelease);
+      throw StateError('Preview is closed.');
     }
+    if (_resolvedPath != path) _release(file);
     _resolvedPath = path;
     _resolvedPathNeedsCleanup = cleanupOnRelease;
-    if (kind == PreviewKind.video) {
-      final controller = VideoPlayerController.file(File(path));
+    if (usesPlayer) {
+      final controller = VideoPlayerController.file(cachedFile);
       try {
         await controller.initialize();
         await controller.setLooping(false);
       } catch (_) {
         await controller.dispose();
         rethrow;
+      }
+      if (!mounted || !widget.active || generation != _videoLoadGeneration) {
+        await controller.dispose();
+        throw StateError('Preview is closed.');
       }
       _disposeVideoController();
       _videoController = controller;
@@ -1512,8 +1556,8 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
   }
 
   void _disposeVideoController() {
-    _textDownloadToken?.cancel();
-    _textDownloadToken = null;
+    _previewDownloadToken?.cancel();
+    _previewDownloadToken = null;
     _videoLoadGeneration++;
     final token = _videoOpenToken;
     _videoOpenToken = null;

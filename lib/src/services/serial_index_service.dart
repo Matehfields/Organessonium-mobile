@@ -6,7 +6,6 @@ import '../features/library/domain/library_storage_summary.dart';
 import '../models/folder_serial.dart';
 import '../models/metadata_entry.dart';
 import '../models/organessonium_file.dart';
-import '../models/trash_metadata.dart';
 import '../repositories/folder_serial_repository.dart';
 import 'folder_serial_codec.dart';
 
@@ -17,6 +16,7 @@ class FolderSerialReconcileResult {
     required this.bytes,
     required this.sha256,
     this.previous,
+    this.needsMetadata = false,
   });
 
   final bool changed;
@@ -24,6 +24,7 @@ class FolderSerialReconcileResult {
   final Uint8List bytes;
   final String sha256;
   final FolderSerial? previous;
+  final bool needsMetadata;
 }
 
 class SerialIndexService {
@@ -71,26 +72,48 @@ class SerialIndexService {
         child.id: child.toFile(parentPath: '/'),
     };
     var aggregate = previous.aggregate;
+    if (aggregate.totalItems != previous.children.length ||
+        aggregate.fileCount !=
+            previous.children.where((entry) => !entry.isFolder).length) {
+      return null;
+    }
     final knownPrevious = {
       for (final entry in previousEntries) entry.id: entry,
     };
+    OrganessoniumFile? completedPrevious(OrganessoniumFile entry) {
+      final known = knownPrevious[entry.id];
+      final resolved =
+          known != null &&
+              known.threadId == entry.threadId &&
+              known.encryption == entry.encryption &&
+              known.type == entry.type
+          ? known
+          : entry;
+      return _needsPayloadDetails(resolved) ? null : resolved;
+    }
+
     for (final id in removedIds) {
       final removed = children.remove(id);
       if (removed != null) {
+        final resolved = completedPrevious(removed);
+        if (resolved == null) return null;
         aggregate = _adjustAggregate(
           aggregate,
-          aggregateSerialEntries([knownPrevious[id] ?? removed]),
+          aggregateSerialEntries([resolved]),
           add: false,
         );
       }
     }
     for (final entry in _dedupe(upserts)) {
       if (entry.parentFolderId != folderId) continue;
+      if (_needsPayloadDetails(entry)) return null;
       final replaced = children[entry.id];
       if (replaced != null) {
+        final resolved = completedPrevious(replaced);
+        if (resolved == null) return null;
         aggregate = _adjustAggregate(
           aggregate,
-          aggregateSerialEntries([knownPrevious[entry.id] ?? replaced]),
+          aggregateSerialEntries([resolved]),
           add: false,
         );
       }
@@ -131,16 +154,15 @@ class SerialIndexService {
 
   /// Reconciles one folder thread without rebuilding the library-wide index.
   ///
-  /// Direct children are the authoritative remote data. Recursive aggregates
-  /// are preserved when the child set is unchanged and otherwise use any
-  /// already-loaded child aggregates supplied by the caller.
+  /// Computes a direct aggregate from verified children. An audit can stage
+  /// the result and install it after confirming the remote mapping.
   Future<FolderSerialReconcileResult> reconcileFolder({
     required String folderId,
     required String parentFolderId,
     required String folderName,
     required Iterable<OrganessoniumFile> children,
-    Map<String, FolderSerialAggregate> knownChildAggregates = const {},
     bool Function()? isCurrent,
+    bool installLocally = true,
   }) => _serializeFolderUpdate(
     folderId,
     () => _reconcileFolder(
@@ -148,8 +170,8 @@ class SerialIndexService {
       parentFolderId: parentFolderId,
       folderName: folderName,
       children: children,
-      knownChildAggregates: knownChildAggregates,
       isCurrent: isCurrent,
+      installLocally: installLocally,
     ),
   );
 
@@ -158,8 +180,8 @@ class SerialIndexService {
     required String parentFolderId,
     required String folderName,
     required Iterable<OrganessoniumFile> children,
-    required Map<String, FolderSerialAggregate> knownChildAggregates,
     bool Function()? isCurrent,
+    required bool installLocally,
   }) async {
     final normalizedFolderId = folderId.trim();
     final previous = await _repository.loadCachedSerial(normalizedFolderId);
@@ -168,20 +190,59 @@ class SerialIndexService {
         (entry) => entry.parentFolderId.trim() == normalizedFolderId,
       ),
     )..sort(_compareStable);
+    var aggregate = aggregateSerialEntries(directChildren);
+    if (directChildren.any(_needsPayloadDetails)) {
+      final saved = previous?.serial;
+      if (saved == null) {
+        throw const FormatException(
+          'Folder storage sizes could not be verified.',
+        );
+      }
+      // A descriptor change can reuse confirmed bytes for the same payloads.
+      // Any other recomputation waits for complete file metadata.
+      final oldFiles = {
+        for (final child in saved.children)
+          if (!child.isFolder) child.id: child,
+      };
+      final samePayloads =
+          installLocally &&
+          oldFiles.length == aggregate.fileCount &&
+          saved.aggregate.fileCount == oldFiles.length &&
+          saved.aggregate.totalItems == saved.children.length &&
+          directChildren.where((file) => file.isFile).every((file) {
+            final old = oldFiles[file.id];
+            return old != null &&
+                old.namesMessageId == file.namesMessageId &&
+                old.threadId == file.threadId &&
+                old.encryption == file.encryption &&
+                old.previewMessageId == file.previewMessageId;
+          });
+      if (!samePayloads) {
+        return FolderSerialReconcileResult(
+          changed: false,
+          serial: saved,
+          bytes: previous!.bytes,
+          sha256: previous.sha256,
+          previous: saved,
+          needsMetadata: true,
+        );
+      }
+      aggregate = FolderSerialAggregate(
+        totalItems: aggregate.totalItems,
+        fileCount: aggregate.fileCount,
+        folderCount: aggregate.folderCount,
+        totalBytes: saved.aggregate.totalBytes,
+        imageCount: aggregate.imageCount,
+        videoCount: aggregate.videoCount,
+        typeCounts: aggregate.typeCounts,
+      );
+    }
     final candidate = FolderSerial(
       folderId: normalizedFolderId,
       parentFolderId: _parentId(parentFolderId),
       folderName: folderName,
       generatedAt: DateTime.now().toUtc(),
-      aggregate:
-          normalizedFolderId == organessoniumTrashFolderId &&
-              directChildren.isEmpty
-          ? FolderSerialAggregate.empty
-          : _reconciledAggregate(
-              previous?.serial,
-              directChildren,
-              knownChildAggregates,
-            ),
+      aggregate: aggregate,
       children: List.unmodifiable(
         directChildren.map(FolderSerialEntry.fromFile),
       ),
@@ -196,7 +257,7 @@ class SerialIndexService {
         ? previous.bytes
         : await _repository.encodeSerial(serial);
     final hash = sha256.convert(bytes).toString();
-    if (!unchanged) {
+    if (!unchanged && installLocally) {
       await _repository.installDownloadedSerial(
         normalizedFolderId,
         bytes,
@@ -328,62 +389,10 @@ class SerialIndexService {
     );
   }
 
-  FolderSerialAggregate _reconciledAggregate(
-    FolderSerial? previous,
-    List<OrganessoniumFile> children,
-    Map<String, FolderSerialAggregate> knownChildAggregates,
-  ) {
-    final direct = aggregateSerialEntries(children);
-    final previousChildren = previous?.children ?? const <FolderSerialEntry>[];
-    final sameChildren =
-        previousChildren.length == children.length &&
-        _sameDirectChildren(previousChildren, children);
-    if (sameChildren && previous != null) {
-      // Direct OSER v3 totals can change without a change to the child entries.
-      final aggregate = previous.aggregate;
-      return direct.folderCount > 0 && aggregate.totalItems > direct.totalItems
-          ? aggregate
-          : direct;
-    }
-
-    var aggregate = direct;
-    for (final child in children.where((entry) => entry.isFolder)) {
-      final nested = knownChildAggregates[child.id];
-      if (nested != null) {
-        aggregate = _combineAggregates(aggregate, nested);
-      }
-    }
-    return aggregate;
-  }
-
-  bool _sameDirectChildren(
-    List<FolderSerialEntry> previous,
-    List<OrganessoniumFile> next,
-  ) {
-    final nextEntries = next.map(FolderSerialEntry.fromFile).toList();
-    for (var index = 0; index < previous.length; index++) {
-      final oldChild = previous[index];
-      final newChild = nextEntries[index];
-      if (oldChild.id != newChild.id ||
-          oldChild.namesMessageId != newChild.namesMessageId ||
-          oldChild.parentFolderId != newChild.parentFolderId ||
-          oldChild.name != newChild.name ||
-          oldChild.threadId != newChild.threadId ||
-          oldChild.type != newChild.type ||
-          oldChild.uploadedAt.toUtc() != newChild.uploadedAt.toUtc() ||
-          (oldChild.sizeBytes > 0 &&
-              oldChild.sizeBytes != newChild.sizeBytes) ||
-          oldChild.mimeType != newChild.mimeType ||
-          oldChild.previewMessageId != newChild.previewMessageId ||
-          oldChild.encryption != newChild.encryption ||
-          oldChild.folderColor != newChild.folderColor ||
-          oldChild.deviceType != newChild.deviceType ||
-          oldChild.favorite != newChild.favorite) {
-        return false;
-      }
-    }
-    return true;
-  }
+  bool _needsPayloadDetails(OrganessoniumFile entry) =>
+      entry.isFile &&
+      entry.status == OrganessoniumFileStatus.metadataOnly &&
+      !entry.hasPayloadChunks;
 
   FolderSerialAggregate _favoriteAggregate(
     FolderSerialAggregate previous,
@@ -424,17 +433,26 @@ class SerialIndexService {
   }
 
   bool _sameSerialContent(FolderSerial previous, FolderSerial candidate) {
-    final normalizedCandidate = FolderSerial(
-      folderId: candidate.folderId,
-      parentFolderId: candidate.parentFolderId,
-      folderName: candidate.folderName,
-      generatedAt: previous.generatedAt,
-      aggregate: candidate.aggregate,
-      children: candidate.children,
-      kind: candidate.kind,
-    );
-    return sha256.convert(_codec.encodeFolder(previous)) ==
-        sha256.convert(_codec.encodeFolder(normalizedCandidate));
+    if (previous.children.length != candidate.children.length) return false;
+    FolderSerial normalized(FolderSerial serial) {
+      final children = serial.children.toList()
+        ..sort((left, right) {
+          if (left.isFolder != right.isFolder) return left.isFolder ? -1 : 1;
+          return left.id.compareTo(right.id);
+        });
+      return FolderSerial(
+        folderId: serial.folderId,
+        parentFolderId: serial.parentFolderId,
+        folderName: serial.folderName,
+        generatedAt: previous.generatedAt,
+        aggregate: serial.aggregate,
+        children: children,
+        kind: serial.kind,
+      );
+    }
+
+    return sha256.convert(_codec.encodeFolder(normalized(previous))) ==
+        sha256.convert(_codec.encodeFolder(normalized(candidate)));
   }
 
   FolderSerial _preservePreviewReferences(
@@ -497,32 +515,9 @@ class SerialIndexService {
       if (id.isEmpty || (entry.isFile && entry.namesMessageId.trim().isEmpty)) {
         continue;
       }
-      byId[id] = entry;
+      byId[libraryEntryIdentity(entry.isFolder, id)] = entry;
     }
     return byId.values.toList(growable: false);
-  }
-
-  FolderSerialAggregate _combineAggregates(
-    FolderSerialAggregate left,
-    FolderSerialAggregate right,
-  ) {
-    final typeCounts = <String, int>{...left.typeCounts};
-    for (final entry in right.typeCounts.entries) {
-      typeCounts.update(
-        entry.key,
-        (value) => value + entry.value,
-        ifAbsent: () => entry.value,
-      );
-    }
-    return FolderSerialAggregate(
-      totalItems: left.totalItems + right.totalItems,
-      fileCount: left.fileCount + right.fileCount,
-      folderCount: left.folderCount + right.folderCount,
-      totalBytes: left.totalBytes + right.totalBytes,
-      imageCount: left.imageCount + right.imageCount,
-      videoCount: left.videoCount + right.videoCount,
-      typeCounts: Map.unmodifiable(typeCounts),
-    );
   }
 
   String _parentId(String value) {

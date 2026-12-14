@@ -1,5 +1,20 @@
+import '../features/library/domain/library_storage_summary.dart';
 import '../models/folder_index.dart';
 import '../models/organessonium_file.dart';
+
+class AuditedSerialFolder {
+  AuditedSerialFolder({
+    required this.mapping,
+    required this.revision,
+    required this.parentFolderId,
+    required this.name,
+    required this.entries,
+  });
+
+  final FolderIndexEntry mapping;
+  final String revision, parentFolderId, name;
+  final List<OrganessoniumFile> entries;
+}
 
 class MaintenanceIndexAudit {
   const MaintenanceIndexAudit({
@@ -14,6 +29,9 @@ class MaintenanceIndexAudit {
     required this.unverified,
     required this.pendingOperations,
     required this.journalMessages,
+    this.serialsRepaired = 0,
+    this.serialsPending = 0,
+    this.itemsFound = 0,
   });
 
   final DateTime completedAt;
@@ -21,11 +39,13 @@ class MaintenanceIndexAudit {
   final int duplicateRecords, wrongDestinations, orphanRecords;
   final int serialDifferences, unverified, pendingOperations;
   final int? journalMessages;
+  final int serialsRepaired, serialsPending, itemsFound;
 }
 
 enum MaintenanceAuditPhase {
   preparing,
   readingMetadata,
+  repairingSerials,
   checkingSerials,
   listingThreads,
   checkingThreads,
@@ -40,10 +60,13 @@ class MaintenanceAuditProgress {
     this.files = 0,
     this.storedBytes = 0,
     this.metadataMessages = 0,
+    this.serialsRepaired = 0,
+    this.serialsPending = 0,
   });
 
   final MaintenanceAuditPhase phase;
   final int processed, total, items, files, storedBytes, metadataMessages;
+  final int serialsRepaired, serialsPending;
 }
 
 /// Compact references from complete reads in the current maintenance pass.
@@ -63,6 +86,25 @@ class MaintenanceMetadataSnapshot {
   var _files = 0;
   var _storedBytes = 0;
   var _metadataMessages = 0;
+  final _checkedSerials = <String>{};
+  final _pendingSerials = <String>{};
+  var _serialsRepaired = 0;
+
+  int get serialsRepaired => _serialsRepaired;
+  int get serialsPending => _pendingSerials.length;
+
+  int get itemsFound => _seenItems.length;
+
+  bool hasSerialOutcome(String folderId) =>
+      _checkedSerials.contains(folderId) || _pendingSerials.contains(folderId);
+
+  void markSerialPending(String folderId) => _pendingSerials.add(folderId);
+
+  void markSerialChecked(String folderId, {bool repaired = false}) {
+    _checkedSerials.add(folderId);
+    _pendingSerials.remove(folderId);
+    if (repaired) _serialsRepaired++;
+  }
 
   void beginPhase(MaintenanceAuditPhase phase, {int total = 0}) {
     _phase = phase;
@@ -72,7 +114,9 @@ class MaintenanceMetadataSnapshot {
   }
 
   void observeEntry(OrganessoniumFile entry) {
-    if (onProgress == null || !_seenItems.add(entry.id) || !entry.isFile) {
+    if (onProgress == null ||
+        !_seenItems.add(libraryEntryIdentity(entry.isFolder, entry.id)) ||
+        !entry.isFile) {
       return;
     }
     _files++;
@@ -108,6 +152,8 @@ class MaintenanceMetadataSnapshot {
         files: _files,
         storedBytes: _storedBytes,
         metadataMessages: _metadataMessages,
+        serialsRepaired: serialsRepaired,
+        serialsPending: serialsPending,
       ),
     );
   }

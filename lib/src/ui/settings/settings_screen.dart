@@ -787,7 +787,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         '${locale.formatShortDate(audit.completedAt)} · ${locale.formatTimeOfDay(TimeOfDay.fromDateTime(audit.completedAt))}',
                       ),
                       for (final (label, count) in [
+                        (strings.indexAuditItemsFound, audit.itemsFound),
                         (strings.indexAuditFolders, audit.folders),
+                        (
+                          strings.indexAuditRepairedSerials,
+                          audit.serialsRepaired,
+                        ),
+                        (
+                          strings.indexAuditPendingSerials,
+                          audit.serialsPending,
+                        ),
                         (strings.indexAuditFiles, audit.files),
                         (strings.indexAuditPayloads, audit.filesWithPayload),
                         (strings.indexAuditDuplicates, audit.duplicateRecords),
@@ -840,6 +849,8 @@ class _IndexAuditProgressView extends StatelessWidget {
       MaintenanceAuditPhase.preparing => strings.indexAuditRunning,
       MaintenanceAuditPhase.readingMetadata =>
         strings.indexAuditReadingMetadata,
+      MaintenanceAuditPhase.repairingSerials =>
+        strings.indexAuditRepairingSerials,
       MaintenanceAuditPhase.checkingSerials =>
         strings.indexAuditCheckingSerials,
       MaintenanceAuditPhase.listingThreads => strings.indexAuditListingThreads,
@@ -870,6 +881,14 @@ class _IndexAuditProgressView extends StatelessWidget {
               '$processed / $total',
             ),
           (strings.indexAuditItemsFound, locale.formatDecimal(progress.items)),
+          (
+            strings.indexAuditRepairedSerials,
+            locale.formatDecimal(progress.serialsRepaired),
+          ),
+          (
+            strings.indexAuditPendingSerials,
+            locale.formatDecimal(progress.serialsPending),
+          ),
           (strings.indexAuditFiles, locale.formatDecimal(progress.files)),
           (
             strings.indexAuditMessagesRead,

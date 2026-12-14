@@ -136,10 +136,12 @@ class _TransfersScreenState extends State<TransfersScreen>
                     delegate: SliverChildBuilderDelegate((context, index) {
                       final task = transfers[index];
                       final canPreview = _canPreview(task);
+                      final previewKind = canPreview
+                          ? PreviewService().kindFor(task.resultFile!)
+                          : PreviewKind.unsupported;
                       final sourceCardId =
-                          canPreview &&
-                              PreviewService().kindFor(task.resultFile!) ==
-                                  PreviewKind.image
+                          previewKind == PreviewKind.image ||
+                              previewKind == PreviewKind.video
                           ? task.id
                           : null;
                       return TransferActivityTile(
@@ -179,7 +181,8 @@ class _TransfersScreenState extends State<TransfersScreen>
     final file = task.resultFile;
     return task.status == TransferStatus.done &&
         file != null &&
-        isTransferMedia(file.mimeType, file.extension);
+        (isTransferMedia(file.mimeType, file.extension) ||
+            PreviewService().kindFor(file) == PreviewKind.audio);
   }
 
   Future<void> _resume(BuildContext context, AppState state, String id) async {

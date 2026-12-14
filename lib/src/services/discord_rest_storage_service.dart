@@ -19,6 +19,7 @@ import '../l10n/app_strings.dart';
 import '../models/app_failure.dart';
 import '../models/app_settings.dart';
 import '../models/chunk_reference.dart';
+import '../features/library/domain/library_storage_summary.dart';
 import '../models/discord_dtos.dart';
 import '../models/encryption_metadata.dart';
 import '../models/folder_index.dart';
@@ -1046,10 +1047,16 @@ class DiscordRestStorageService
   }
 
   /// Reads the current mappings and fails if any index record is unreadable.
-  Future<FolderIndexManifest> readCompleteFolderIndex() =>
-      _queueFolderIndexWrite(() => _readFolderIndex(strict: true));
+  Future<FolderIndexManifest> readCompleteFolderIndex({
+    void Function(OrganessoniumFile entry)? onLegacyEntry,
+  }) => _queueFolderIndexWrite(
+    () => _readFolderIndex(strict: true, onLegacyEntry: onLegacyEntry),
+  );
 
-  Future<FolderIndexManifest> _readFolderIndex({bool strict = false}) async {
+  Future<FolderIndexManifest> _readFolderIndex({
+    bool strict = false,
+    void Function(OrganessoniumFile entry)? onLegacyEntry,
+  }) async {
     final mappings = <String, FolderIndexEntry>{};
     final documents = <String, Map<String, dynamic>>{};
     FolderIndexManifest? legacyManifest;
@@ -1114,10 +1121,16 @@ class DiscordRestStorageService
             journalReadUsable = false;
           }
         }
-        if (json == null ||
-            json['entryType']?.toString() != folderIndexEntryType) {
-          continue;
+        if (json == null) continue;
+        final entryType = json['entryType'];
+        if (onLegacyEntry != null &&
+            (entryType == 'file' || entryType == 'folder')) {
+          final entry = _metadataService
+              .parseMap(json)
+              .toOrganessoniumFile(metadataMessageId: message.id);
+          onLegacyEntry(entry);
         }
+        if (entryType != folderIndexEntryType) continue;
         try {
           final mapping = FolderIndexEntry.fromMappingJson(
             json,
@@ -1244,6 +1257,82 @@ class DiscordRestStorageService
     return candidate.compareTo(current) > 0;
   }
 
+  String _serialAuditHead(DiscordMessageDto message) => sha256
+      .convert(
+        utf8.encode(
+          jsonEncode([
+            message.id,
+            message.editedTimestamp,
+            message.content,
+            for (final attachment in message.attachments) attachment.id,
+          ]),
+        ),
+      )
+      .toString();
+
+  Future<bool> matchesSerialAuditHead(
+    FolderIndexEntry mapping,
+    String revision,
+  ) async {
+    final page = await _getMessagePage(
+      mapping.threadId,
+      limit: 1,
+      decodeContent: false,
+      requireCompletePage: true,
+    );
+    return page.isNotEmpty && _serialAuditHead(page.first) == revision;
+  }
+
+  Future<bool> isSerialAuditThreadMissing(String threadId) async {
+    try {
+      await _request(() => _dio.get('channels/$threadId'));
+      return false;
+    } on DiscordRestException catch (error) {
+      final data = error.responseData;
+      if (error.statusCode == 404 && data is Map && data['code'] == 10003) {
+        return true;
+      }
+      rethrow;
+    }
+  }
+
+  /// Reads the generation from the mapping observed during the audit.
+  Future<Uint8List> readPublishedAuditSerial(FolderIndexEntry mapping) =>
+      _downloadMappedSerial(mapping.folderId, mapping);
+
+  Future<AuditedSerialFolder> readFolderForSerialAudit(
+    FolderIndexEntry mapping, {
+    RegistryLoadProgress? onProgress,
+    void Function(OrganessoniumFile entry)? onEntry,
+  }) async {
+    String? revision;
+    Map<String, dynamic>? header;
+    Object? unreadable;
+    final entries = await loadFolderEntries(
+      folderId: mapping.folderId,
+      auditedMapping: mapping,
+      requireCompleteRead: true,
+      onProgress: onProgress,
+      onAuditEntry: onEntry,
+      onReadError: (_, error) => unreadable ??= error,
+      onAuditedRead: (observedRevision, observedHeader) {
+        revision = observedRevision;
+        header = observedHeader;
+      },
+    );
+    if (unreadable case final error?) throw error;
+    if (header == null || revision == null) {
+      throw const FormatException('Folder index header could not be verified.');
+    }
+    return AuditedSerialFolder(
+      mapping: mapping,
+      revision: revision!,
+      parentFolderId: header!['parentFolderId']?.toString() ?? '',
+      name: header!['name']?.toString() ?? '',
+      entries: entries.toList(),
+    );
+  }
+
   @override
   Future<List<OrganessoniumFile>> loadFolderEntries({
     required String folderId,
@@ -1253,6 +1342,8 @@ class DiscordRestStorageService
     void Function(OrganessoniumFile entry)? onAuditEntry,
     void Function(String threadId, List<OrganessoniumFile> entries)?
     onVerifiedRead,
+    FolderIndexEntry? auditedMapping,
+    void Function(String revision, Map<String, dynamic> header)? onAuditedRead,
   }) async {
     if (folderId == storageJournalFolderId) {
       throw StateError('The storage journal is not a user folder.');
@@ -1260,7 +1351,14 @@ class DiscordRestStorageService
     final normalizedFolderId = folderId.trim();
     final index = await _indexForFolder(normalizedFolderId);
     final threadId = _folderThreadId(index, normalizedFolderId);
+    final auditing = auditedMapping != null;
+    if (auditedMapping != null &&
+        !_sameFolderIndexMapping(index[normalizedFolderId]!, auditedMapping)) {
+      throw _folderIndexRevisionConflict();
+    }
     final entries = <String, OrganessoniumFile>{};
+    String? revision;
+    Map<String, dynamic>? auditHeader;
     String? before;
     var scanned = 0;
     var historyConfirmed = false;
@@ -1275,6 +1373,7 @@ class DiscordRestStorageService
       if (batch.isEmpty) {
         break;
       }
+      if (auditing) revision ??= _serialAuditHead(batch.first);
       for (final message in batch) {
         scanned++;
         if (!message.authorIsBot) {
@@ -1294,14 +1393,30 @@ class DiscordRestStorageService
             if (requireCompleteRead && !header) {
               throw const FormatException('Unclassified folder metadata.');
             }
+            if (auditing && header) {
+              if (auditHeader != null) {
+                throw const FormatException(
+                  'More than one folder index header.',
+                );
+              }
+              auditHeader = json;
+            }
             historyConfirmed |= header;
             continue;
           }
           final document = _metadataService
               .parseMap(json!)
               .toOrganessoniumFile(metadataMessageId: message.id);
-          if (document.parentFolderId != normalizedFolderId ||
-              (requireCompleteRead && entries.containsKey(document.id))) {
+          final explicitParentId = json['parentFolderId']?.toString().trim();
+          final parentMatches = auditing
+              ? explicitParentId == null ||
+                    explicitParentId.isEmpty ||
+                    explicitParentId == normalizedFolderId
+              : document.parentFolderId == normalizedFolderId;
+          if (!parentMatches ||
+              (!auditing &&
+                  requireCompleteRead &&
+                  entries.containsKey(document.id))) {
             throw const FormatException('Ambiguous folder metadata.');
           }
           historyConfirmed = true;
@@ -1314,10 +1429,19 @@ class DiscordRestStorageService
           if (entry.isFolder) {
             entry = entry.copyWith(threadId: index[entry.id]?.threadId ?? '');
           }
-          entries.putIfAbsent(entry.id, () {
-            onAuditEntry?.call(entry);
-            return entry;
-          });
+          final key = auditing
+              ? libraryEntryIdentity(entry.isFolder, entry.id)
+              : entry.id;
+          final prior = entries[key];
+          if (prior == null ||
+              (auditing &&
+                  _isNewerDiscordMessage(
+                    entry.namesMessageId,
+                    prior.namesMessageId,
+                  ))) {
+            entries[key] = entry;
+            if (prior == null) onAuditEntry?.call(entry);
+          }
         } catch (error) {
           unreadable = true;
           if (onReadError == null &&
@@ -1345,6 +1469,9 @@ class DiscordRestStorageService
     final result = List<OrganessoniumFile>.unmodifiable(values);
     if (requireCompleteRead && !unreadable) {
       onVerifiedRead?.call(threadId, result);
+      if (revision != null && auditHeader != null) {
+        onAuditedRead?.call(revision, auditHeader);
+      }
     }
     return result;
   }
@@ -1730,7 +1857,14 @@ class DiscordRestStorageService
     Map<String, Uint8List> serials, {
     Set<String> removedSerialIds = const <String>{},
     FolderIndexEntry? verifiedMapping,
+    String? auditedRevision,
+    bool Function()? auditIsCurrent,
   }) async {
+    if (auditedRevision != null && verifiedMapping == null) {
+      throw ArgumentError(
+        'An audited serial must identify its verified mapping.',
+      );
+    }
     final channelId = settings.serialChannelId.trim();
     if (channelId.isEmpty) {
       throw LocalizedStateError(
@@ -1807,6 +1941,8 @@ class DiscordRestStorageService
           verifiedMapping ?? resolvedExisting,
           bytes,
           folderName: serial.folderName,
+          auditedRevision: auditedRevision,
+          auditIsCurrent: auditIsCurrent,
         );
       }
     });

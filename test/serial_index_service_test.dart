@@ -93,44 +93,41 @@ void main() {
     },
   );
 
-  test(
-    'keeps a known child aggregate without reopening that child serial',
-    () async {
-      final image = _file(
-        id: 'image',
-        name: 'image.jpg',
-        parentId: 'photos',
-        size: 50,
-      );
-      final photos = _folder(id: 'photos', name: 'Fotos');
+  test('keeps parent aggregates limited to direct children', () async {
+    final image = _file(
+      id: 'image',
+      name: 'image.jpg',
+      parentId: 'photos',
+      size: 50,
+    );
+    final photos = _folder(id: 'photos', name: 'Fotos');
 
-      final child = await service.reconcileFolder(
-        folderId: photos.id,
-        parentFolderId: organessoniumRootFolderId,
-        folderName: photos.name,
-        children: [image],
-      );
-      final first = await service.reconcileFolder(
-        folderId: organessoniumRootFolderId,
-        parentFolderId: organessoniumRootFolderId,
-        folderName: 'root',
-        children: [photos],
-        knownChildAggregates: {photos.id: child.serial.aggregate},
-      );
+    await service.reconcileFolder(
+      folderId: photos.id,
+      parentFolderId: organessoniumRootFolderId,
+      folderName: photos.name,
+      children: [image],
+    );
+    final first = await service.reconcileFolder(
+      folderId: organessoniumRootFolderId,
+      parentFolderId: organessoniumRootFolderId,
+      folderName: 'root',
+      children: [photos],
+    );
 
-      final repeated = await service.reconcileFolder(
-        folderId: organessoniumRootFolderId,
-        parentFolderId: organessoniumRootFolderId,
-        folderName: 'root',
-        children: [photos],
-      );
+    final repeated = await service.reconcileFolder(
+      folderId: organessoniumRootFolderId,
+      parentFolderId: organessoniumRootFolderId,
+      folderName: 'root',
+      children: [photos],
+    );
 
-      expect(first.serial.aggregate.fileCount, 1);
-      expect(first.serial.aggregate.totalBytes, 50);
-      expect(repeated.changed, isFalse);
-      expect(repeated.serial.aggregate.totalBytes, 50);
-    },
-  );
+    expect(first.serial.aggregate.fileCount, 0);
+    expect(first.serial.aggregate.folderCount, 1);
+    expect(first.serial.aggregate.totalBytes, 0);
+    expect(repeated.changed, isFalse);
+    expect(repeated.serial.aggregate.totalBytes, 0);
+  });
 
   test(
     'updates only the serial for the folder whose direct metadata changed',

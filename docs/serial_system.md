@@ -113,7 +113,7 @@ O conteúdo lógico usa `OSER` v3 para publicação, dentro de `folderSerialData
 
 Versões binárias 1 a 4 continuam legíveis. A versão experimental 4 acrescenta `sizeBytes` individual; v3 conserva os tamanhos nos agregados. Novas publicações usam somente v3, sem mudar bytes de um serial legado lido sem alterações.
 
-A legenda cifrada no canal `serial` contém `schema: 1`, `entryType: folderSerial`, `folderId` e SHA-256, sem nome de pasta. O mapping aponta diretamente para essa mensagem. O hash cobre os bytes cifrados completos do anexo `serial.bin`. O cliente valida a legenda, o hash, autentica `folderSerialData` e verifica a identidade e o conteúdo OSER antes de aceitar o cache. Legendas anteriores com `folderName` continuam legíveis.
+A legenda da geração no canal `serial` inclui `entryType: folderSerial`, `folderId`, SHA-256, `name` e `folderName`. O mapping aponta diretamente para a mensagem. O hash cobre os bytes exatos do anexo `serial.bin`, incluindo o envelope quando cifrado. O cliente valida a legenda, o hash, o envelope e a identidade e o tipo OSER antes de aceitar o cache. Legendas legadas continuam legíveis.
 
 O cache local fica em `OrganessoniumSerials/downloaded/` e conserva os bytes recebidos, incluindo o envelope. Cada substituição escreve um temporário cifrado com flush antes de substituir o `.bin`. Reconciliação sem mudança lógica ignora `generatedAt` e reutiliza os bytes e o checksum anterior, sem gerar outro nonce. Um erro temporário, timeout, 429 ou falha criptográfica não transforma uma cópia válida em uma pasta vazia.
 
@@ -121,7 +121,9 @@ O cache local fica em `OrganessoniumSerials/downloaded/` e conserva os bytes rec
 
 O serial sempre armazena os filhos imediatos da pasta. Seu agregado contém contagens e tamanho dos filhos diretos e pode incorporar agregados de subpastas que já estejam carregadas. Quando a lista direta não muda, os agregados com descendentes são preservados. Os agregados diretos são recalculados dos metadados, inclusive quando só o tamanho muda.
 
-Na abertura, a contagem percorre os filhos dos seriais locais alcançáveis pela raiz e exclui a Lixeira e a árvore de dispositivos. O tamanho vem dos agregados, pois o OSER v3 não guarda o tamanho individual. Agregados antigos que já incluem descendentes não são somados novamente aos mesmos filhos. Um cache incompleto fornece os totais disponíveis até a conferência remota. O drawer mantém essas métricas durante a leitura dos descritores e dos threads de metadados. A varredura usa o limite de carregamentos simultâneos de prévias do perfil de desempenho e mantém identificadores e contadores em memória.
+Na abertura, o resumo percorre os seriais de `root` e das raízes presentes `trash` e `synchronized`. Cada pasta é visitada uma vez por ID e contribui com seu agregado direto. O tamanho inclui os arquivos, suas versões mantidas e as prévias 480p de cada versão. Miniaturas, links técnicos, Favoritos e o journal ficam fora do total. O OSER v3 conserva o tamanho no agregado. A interface exibe a contagem em andamento e retém o último total completo quando um ramo está pendente.
+
+Uma varredura por vez compara os seriais com os metadados dos índices mapeados. Ela valida cabeçalho, thread, pai e identidade. O reparo preserva filhos pendentes até comprovar seu novo pai ou a remoção da thread correspondente. Antes da publicação, confere o mapping, a revisão da mensagem mais recente e as operações locais. Depois de verificar o anexo publicado e confirmar o mapping, instala o cache. A tela de auditoria mostra itens encontrados, seriais corrigidos e pendências.
 
 ## 8. Inicialização
 

@@ -79,7 +79,11 @@ class LibraryStorageSummary {
       totalItems: adjust(totalItems, before.totalItems, after.totalItems),
       fileCount: adjust(fileCount, before.fileCount, after.fileCount),
       folderCount: adjust(folderCount, before.folderCount, after.folderCount),
-      totalBytes: adjust(totalBytes, before.totalBytes, after.totalBytes),
+      totalBytes: adjust(
+        totalBytes,
+        previous.aggregate.totalBytes,
+        current.aggregate.totalBytes,
+      ),
       imageCount: adjust(imageCount, before.imageCount, after.imageCount),
       videoCount: adjust(videoCount, before.videoCount, after.videoCount),
       typeCounts: _sortedTypeCounts(types),
@@ -145,6 +149,9 @@ class FileTypeCount {
   final int count;
 }
 
+String libraryEntryIdentity(bool isFolder, String id) =>
+    '${isFolder ? 'folder' : 'file'}:$id';
+
 /// Builds a library summary from entries read incrementally.
 ///
 /// Each ID contributes at most once. Folders count as items and do not add bytes
@@ -168,7 +175,9 @@ class LibrarySummaryAccumulator {
 
   /// Adds [item] and returns false if its ID has already been counted.
   bool add(OrganessoniumFile item) {
-    if (_seenIds?.add(item.id) == false) return false;
+    if (_seenIds?.add(libraryEntryIdentity(item.isFolder, item.id)) == false) {
+      return false;
+    }
     _totalItems++;
     if (item.isFolder) {
       _folderCount++;
