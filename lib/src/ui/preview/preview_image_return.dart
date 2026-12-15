@@ -344,19 +344,17 @@ class PreviewCardSnapshot {
         borderRadius: BorderRadius.all(Radius.circular(14)),
       ),
       shape,
-      frame.progress,
+      frame.formation,
     )!;
-    final silhouette = outline.getOuterPath(frame.bounds);
-    canvas.clipPath(silhouette);
+    final silhouette = outline.getOuterPath(frame.surface);
     if (surfaceColor.a > 0) {
       canvas.drawPath(
         silhouette,
         Paint()
-          ..color = surfaceColor.withValues(
-            alpha: surfaceColor.a * frame.opacity,
-          ),
+          ..color = Color.lerp(Colors.black, surfaceColor, frame.formation)!,
       );
     }
+    canvas.clipPath(silhouette);
     canvas.save();
     canvas.clipRect(mediaSlot, clipOp: ui.ClipOp.difference);
     canvas.clipRect(titleSlot, clipOp: ui.ClipOp.difference);
@@ -369,8 +367,11 @@ class PreviewCardSnapshot {
 typedef PreviewCardFlight = ({
   PreviewCardSnapshot snapshot,
   Rect bounds,
+  Rect header,
+  Rect surface,
   Rect visible,
   Rect title,
+  double formation,
   double progress,
   double opacity,
 });

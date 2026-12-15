@@ -157,6 +157,9 @@ typedef _PreviewImageSnapshot = ({
 
 class _PreviewScreenState extends State<PreviewScreen>
     with TickerProviderStateMixin {
+  static const _cardFormationDistance = 126.0;
+  static const _visibleCardFraction = 0.6;
+
   late final List<OrganessoniumFile> _files;
   late final PageController _controller;
   late final AnimationController _pullOffset;
@@ -182,6 +185,8 @@ class _PreviewScreenState extends State<PreviewScreen>
   PreviewImageGeometry? _landingStart;
   PreviewImageGeometry? _landingEnd;
   PreviewCardDestination? _cardDestination;
+  double? _horizontalDragOrigin;
+  double _horizontalPull = 0;
   final Set<String> _metadataHydrationInFlight = <String>{};
   final Set<String> _metadataSizeResolved = <String>{};
   final _thumbnailLoads =
@@ -438,21 +443,7 @@ class _PreviewScreenState extends State<PreviewScreen>
               : _openingProgress;
           final destination = _cardDestination;
           final titleRect = Rect.lerp(titleStart, frame?.title, travel)!;
-          final targetHeight = geometry != null && frame != null
-              ? math.max(
-                  geometry.clip.top - frame.bounds.top,
-                  frame.title.height,
-                )
-              : 0.0;
-          final cardHeader = frame == null
-              ? bar
-              : Rect.fromLTWH(
-                  frame.bounds.left,
-                  frame.bounds.top,
-                  frame.bounds.width,
-                  targetHeight,
-                );
-          final chromeRect = Rect.lerp(bar, cardHeader, travel)!;
+          final chromeRect = frame?.header ?? bar;
           final sourceStyle = theme.textTheme.titleMedium?.copyWith(
             color: theme.colorScheme.onSurface,
             fontWeight: FontWeight.w700,
@@ -576,20 +567,27 @@ class _PreviewScreenState extends State<PreviewScreen>
       clip: Rect.lerp(start.clip, end.clip, t)!,
       image: Rect.lerp(start.image, end.image, t)!,
       radius: ui.lerpDouble(start.radius, end.radius, t)!,
-      visible: Rect.lerp(start.clip, end.visible, t),
+      visible: null,
     );
   }
 
   Widget _buildReturnFlight() {
-    final geometry = _returnGeometry();
-    if (geometry == null) return const SizedBox.shrink();
+    final flight = _returnGeometry();
+    if (flight == null) return const SizedBox.shrink();
+    final card = _cardFlight(flight.clip);
+    final geometry = (
+      clip: flight.clip,
+      image: flight.image,
+      radius: flight.radius,
+      visible: card?.visible,
+    );
     final bitmap = _pulledImage;
     final frame = CustomPaint(
       painter: PreviewImageFlightPainter(
         bitmap?.image,
         geometry,
         source: bitmap?.source ?? Rect.zero,
-        card: _cardFlight(geometry.clip),
+        card: card,
       ),
     );
     final video = _pulledVideo;
@@ -665,53 +663,116 @@ class _PreviewScreenState extends State<PreviewScreen>
     );
   }
 
+  Rect _followCardPart(Rect part, Rect media, Rect movingMedia) {
+    // Keep the card insets attached to the media edges as the media resizes.
+    double follow(
+      double value,
+      double start,
+      double end,
+      double movingStart,
+      double movingEnd,
+    ) {
+      final fraction = ((value - start) / (end - start)).clamp(0.0, 1.0);
+      return value +
+          ui.lerpDouble(movingStart - start, movingEnd - end, fraction)!;
+    }
+
+    return Rect.fromLTRB(
+      follow(
+        part.left,
+        media.left,
+        media.right,
+        movingMedia.left,
+        movingMedia.right,
+      ),
+      follow(
+        part.top,
+        media.top,
+        media.bottom,
+        movingMedia.top,
+        movingMedia.bottom,
+      ),
+      follow(
+        part.right,
+        media.left,
+        media.right,
+        movingMedia.left,
+        movingMedia.right,
+      ),
+      follow(
+        part.bottom,
+        media.top,
+        media.bottom,
+        movingMedia.top,
+        movingMedia.bottom,
+      ),
+    );
+  }
+
   PreviewCardFlight? _cardFlight(Rect movingMedia) {
     final snapshot = _cardSnapshot;
     final destination = _cardDestination;
     if (snapshot == null || destination == null) return null;
-    final media = destination.media;
-    // Keep the header and frame insets attached to the moving media edges.
-    // Points inside the media follow its resize, while its padding stays fixed.
-    double x(double value) {
-      final fraction = ((value - media.left) / media.width).clamp(0.0, 1.0);
-      return value +
-          ui.lerpDouble(
-            movingMedia.left - media.left,
-            movingMedia.right - media.right,
-            fraction,
-          )!;
-    }
-
-    double y(double value) {
-      final fraction = ((value - media.top) / media.height).clamp(0.0, 1.0);
-      return value +
-          ui.lerpDouble(
-            movingMedia.top - media.top,
-            movingMedia.bottom - media.bottom,
-            fraction,
-          )!;
-    }
-
-    Rect follow(Rect rect) =>
-        Rect.fromLTRB(x(rect.left), y(rect.top), x(rect.right), y(rect.bottom));
-    final bounds = follow(destination.bounds);
+    final bounds = _followCardPart(
+      destination.bounds,
+      destination.media,
+      movingMedia,
+    );
+    final title = _followCardPart(
+      destination.title,
+      destination.media,
+      movingMedia,
+    );
+    final formation = _toolbarExitFraction;
+    final header = Rect.lerp(
+      Rect.fromLTWH(
+        0,
+        0,
+        _viewportSize.width,
+        MediaQuery.paddingOf(context).top + kToolbarHeight,
+      ),
+      Rect.fromLTRB(
+        bounds.left,
+        bounds.top,
+        bounds.right,
+        math.max(movingMedia.top, title.bottom),
+      ),
+      formation,
+    )!;
+    final surface = bounds.expandToInclude(header);
     final progress = _landingEnd != null ? _landing.value : 0.0;
+    // Apply the destination's crop in the moving frame's coordinates.
+    final targetClip = _followCardPart(
+      destination.visible,
+      destination.bounds,
+      surface,
+    );
+    final visible = Rect.lerp(
+      surface,
+      targetClip,
+      progress,
+    )!.intersect(Offset.zero & _viewportSize);
     final pullOpacity = (_pullOffset.value / 96).clamp(0.0, 1.0);
     return (
       snapshot: snapshot,
       bounds: bounds,
-      visible: Rect.lerp(bounds, destination.visible, progress)!,
-      title: follow(destination.title),
+      header: header,
+      surface: surface,
+      visible: visible,
+      title: title,
+      formation: formation,
       progress: progress,
       opacity: ui.lerpDouble(pullOpacity, 1, progress)!,
     );
   }
 
+  double get _pullFormation => Curves.easeOutCubic.transform(
+    (_pullOffset.value / _cardFormationDistance).clamp(0.0, 1.0),
+  );
+
   double get _toolbarExitFraction {
     if (_handedOff) return 1;
-    final pull = Curves.easeOutCubic.transform(
-      (_pullOffset.value / 126).clamp(0.0, 1.0),
-    );
+    final pull = _pullFormation;
     return pull + (1 - pull) * _landing.value;
   }
 
@@ -743,17 +804,49 @@ class _PreviewScreenState extends State<PreviewScreen>
     final center = size.center(Offset.zero);
     final distance = _pullOffset.value;
     final scale = 1 - 0.27 * (distance / (size.height * 0.65)).clamp(0.0, 1.0);
-    Rect move(Rect rect) => Rect.fromCenter(
-      center: center + (rect.center - center) * scale + Offset(0, distance),
+    Rect shrink(Rect rect) => Rect.fromCenter(
+      center: center + (rect.center - center) * scale,
       width: rect.width * scale,
       height: rect.height * scale,
     );
+    final media = shrink(frame.clip);
+    final destination = _cardDestination!;
+    final bounds = _followCardPart(
+      destination.bounds,
+      destination.media,
+      media,
+    );
+    final visibleWidth =
+        math.min(bounds.width, size.width) * _visibleCardFraction;
+    final visibleHeight =
+        math.min(bounds.height, size.height) * _visibleCardFraction;
+    final horizontalLimit = _horizontalPull < 0
+        ? bounds.right - visibleWidth
+        : size.width - bounds.left - visibleWidth;
+    final offset = Offset(
+      _horizontalPull.sign *
+          _resistAtEdge(
+            _horizontalPull.abs() * _pullFormation,
+            horizontalLimit,
+          ),
+      _resistAtEdge(distance, size.height - bounds.top - visibleHeight),
+    );
     return (
-      clip: move(frame.clip),
-      image: move(frame.image),
+      clip: media.shift(offset),
+      image: shrink(frame.image).shift(offset),
       radius: 7 * (distance / 76).clamp(0.0, 1.0),
       visible: null,
     );
+  }
+
+  static double _resistAtEdge(double distance, double limit) {
+    if (limit <= 0) return 0;
+    final freeTravel = limit * 0.55;
+    if (distance <= freeTravel) return distance;
+    final room = limit - freeTravel;
+    final excess = distance - freeTravel;
+    // Motion starts at finger speed and approaches the edge with less travel.
+    return freeTravel + room * excess / (room + excess);
   }
 
   Widget _dismissGesture({required bool enabled, required Widget child}) {
@@ -766,7 +859,9 @@ class _PreviewScreenState extends State<PreviewScreen>
       },
       onVerticalDragStart: enabled
           ? (_) {
-              if (!_finishingDismiss) _pullOffset.stop();
+              if (_finishingDismiss) return;
+              _pullOffset.stop();
+              _horizontalDragOrigin = null;
             }
           : null,
       onVerticalDragUpdate: enabled ? _movePreview : null,
@@ -780,13 +875,23 @@ class _PreviewScreenState extends State<PreviewScreen>
 
   void _movePreview(DragUpdateDetails details) {
     if (_finishingDismiss) return;
-    final offset = (_pullOffset.value + (details.primaryDelta ?? 0)).clamp(
+    final offset = math.max(
       0.0,
-      _viewportSize.height,
+      _pullOffset.value + (details.primaryDelta ?? 0),
     );
     final route = ModalRoute.of(context);
     if (offset > 0 && _pullOffset.value == 0) _beginPull(route);
-    _pullOffset.value = offset;
+    final hasCard = _cardDestination != null;
+    if (hasCard && offset >= _cardFormationDistance) {
+      final x = details.globalPosition.dx;
+      _horizontalDragOrigin ??= x - _horizontalPull;
+      _horizontalPull = x - _horizontalDragOrigin!;
+    } else {
+      _horizontalDragOrigin = null;
+    }
+    _pullOffset.value = hasCard
+        ? offset
+        : math.min(offset, _viewportSize.height);
     if (offset == 0) _releasePull();
     if (route is _PreviewPageRoute && !AppMotion.reduced(context)) {
       route.revealSource(offset > 0);
@@ -898,6 +1003,8 @@ class _PreviewScreenState extends State<PreviewScreen>
     _landingStart = null;
     _landingEnd = null;
     _cardDestination = null;
+    _horizontalDragOrigin = null;
+    _horizontalPull = 0;
     _landing.value = 0;
   }
 
@@ -944,10 +1051,15 @@ class _PreviewScreenState extends State<PreviewScreen>
         await _landing
             .animateTo(
               1,
-              duration: Duration(milliseconds: reducedMotion ? 100 : 245),
-              curve: Curves.easeOutCubic,
+              duration: Duration(milliseconds: reducedMotion ? 100 : 320),
+              curve: reducedMotion
+                  ? Curves.easeOutCubic
+                  : Curves.easeInOutCubic,
             )
             .orCancel;
+        if (!reducedMotion) {
+          await WidgetsBinding.instance.endOfFrame;
+        }
       } else {
         await _pullOffset
             .animateTo(
@@ -1004,7 +1116,7 @@ class _PreviewScreenState extends State<PreviewScreen>
         height: size.height * scale,
       ),
       radius: destination.mediaRadius,
-      visible: destination.visible,
+      visible: null,
     );
     _cardDestination = destination;
     return true;
