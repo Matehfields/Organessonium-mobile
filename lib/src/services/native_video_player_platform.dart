@@ -23,6 +23,8 @@ class VideoSourceRegistration {
   final void Function(double)? onProgress;
   final String id = const Uuid().v4();
   int? playerId;
+  Duration? duration;
+  ValueChanged<Duration>? onDurationChanged;
   bool closed = false;
   bool creating = false;
   Future<void> creationSettled = Future<void>.value();
@@ -181,6 +183,19 @@ class NativeVideoPlayerPlatform extends VideoPlayerPlatform {
           if (event['event'] == 'network') {
             if (_players[playerId]?.closed == false) {
               VideoNetworkPriority.update(playerId, event['busy'] == true);
+            }
+            return false;
+          }
+          if (event['event'] == 'durationChanged') {
+            final registration = _players[playerId];
+            final milliseconds = event['duration'] as int?;
+            if (registration != null &&
+                !registration.closed &&
+                milliseconds != null &&
+                milliseconds > 0) {
+              final duration = Duration(milliseconds: milliseconds);
+              registration.duration = duration;
+              registration.onDurationChanged?.call(duration);
             }
             return false;
           }

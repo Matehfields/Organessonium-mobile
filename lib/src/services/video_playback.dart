@@ -54,6 +54,7 @@ class VideoPlayback with WidgetsBindingObserver {
       adapter,
       registration,
     );
+    registration.onDurationChanged = playback._applyDuration;
     return playback._initialize(cancelToken);
   }
 
@@ -82,6 +83,8 @@ class VideoPlayback with WidgetsBindingObserver {
         ),
       ]);
       cancelToken.checkVideoCancellation();
+      final duration = _registration?.duration;
+      if (duration != null) _applyDuration(duration);
       final stored = await _progress.load(_fileId);
       final resume =
           stored?.resumeFor(controller.value.duration.inMilliseconds / 1000) ??
@@ -103,6 +106,26 @@ class VideoPlayback with WidgetsBindingObserver {
       await controller.dispose();
       await _registration?.creationSettled;
       rethrow;
+    }
+  }
+
+  /// Resumes progressive media even before Media3 has provided a duration.
+  Future<void> play() {
+    final playerId = _registration?.playerId;
+    if (playerId != null && controller.value.duration == Duration.zero) {
+      // The generic controller seeks to zero when position equals duration.
+      return _adapter!.play(playerId);
+    }
+    return controller.play();
+  }
+
+  void _applyDuration(Duration duration) {
+    final value = controller.value;
+    if (!_closed && value.isInitialized && value.duration != duration) {
+      controller.value = value.copyWith(duration: duration);
+      if (value.duration == Duration.zero && value.isPlaying) {
+        unawaited(controller.play());
+      }
     }
   }
 

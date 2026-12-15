@@ -1,3 +1,7 @@
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.util.Base64
 import java.util.Properties
 
@@ -26,6 +30,44 @@ if (keystorePropertiesFile.exists()) {
     keystorePropertiesFile.inputStream().use(keystoreProperties::load)
 }
 
+// Allocate once for an APK/AAB invocation, including builds started with Flutter.
+val packagesAndroidApp = gradle.startParameter.taskNames.any { task ->
+    val name = task.substringAfterLast(':')
+    name.startsWith("assemble") || name.startsWith("bundle") || name.startsWith("install")
+}
+val androidBuildCode = if (packagesAndroidApp) {
+    val run = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toLongOrNull()
+    val attempt = providers.environmentVariable("GITHUB_RUN_ATTEMPT").orNull?.toLongOrNull()
+    val minimum = if (run != null && attempt != null) {
+        // Each run attempt gets room for more than one packaging command.
+        maxOf(flutter.versionCode.toLong(), run * 1_000 + attempt * 10)
+    } else {
+        flutter.versionCode.toLong()
+    }
+    val directory = gradle.gradleUserHomeDir.resolve("organessonium").toPath()
+    Files.createDirectories(directory)
+    val counter = directory.resolve("android-build-code")
+    val lockFile = directory.resolve("android-build-code.lock")
+    FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
+        channel.lock().use {
+            val previous = if (Files.exists(counter)) Files.readString(counter).trim().toLong() else 1L
+            val number = maxOf(previous + 1, minimum)
+            check(number in 2..2_100_000_000) { "Android build number is outside the accepted range." }
+            val temporary = Files.createTempFile(directory, "android-build-code-", ".tmp")
+            try {
+                Files.writeString(temporary, number.toString())
+                Files.move(temporary, counter, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                Files.deleteIfExists(temporary)
+            }
+            logger.lifecycle("Organessonium Android build $number")
+            number.toInt()
+        }
+    }
+} else {
+    flutter.versionCode
+}
+
 android {
     namespace = "com.matehfields.organessonium"
     compileSdk = flutter.compileSdkVersion
@@ -45,7 +87,7 @@ android {
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
-        versionCode = flutter.versionCode
+        versionCode = androidBuildCode
         versionName = flutter.versionName
     }
 

@@ -69,6 +69,8 @@ typedef PreviewCardDestination = ({
   Rect visible,
   Rect media,
   Rect title,
+  TextStyle? titleStyle,
+  int? titleMaxLines,
   double mediaRadius,
   Color surfaceColor,
   ShapeBorder shape,
@@ -81,6 +83,13 @@ ui.Image? _cloneThumbnail(RenderObject object) {
   ui.Image? image;
   object.visitChildren((child) => image ??= _cloneThumbnail(child));
   return image;
+}
+
+RenderParagraph? _findTitleParagraph(RenderObject object) {
+  if (object is RenderParagraph) return object;
+  RenderParagraph? paragraph;
+  object.visitChildren((child) => paragraph ??= _findTitleParagraph(child));
+  return paragraph;
 }
 
 class _PreviewCardTargetState extends State<PreviewCardTarget> {
@@ -186,11 +195,14 @@ class _PreviewCardTargetState extends State<PreviewCardTarget> {
     final frameVisible = frameBounds.intersect(local(visible));
     final mediaBounds = PreviewFlightCapture.boundsIn(mediaBox, viewport);
     if (frameVisible.isEmpty || mediaBounds.isEmpty) return null;
+    final paragraph = _findTitleParagraph(titleBox);
     return (
       bounds: frameBounds,
       visible: frameVisible,
       media: mediaBounds,
       title: PreviewFlightCapture.boundsIn(titleBox, viewport),
+      titleStyle: paragraph?.text.style,
+      titleMaxLines: paragraph?.maxLines,
       mediaRadius: mediaBox.radius,
       surfaceColor: widget.surfaceColor,
       shape: widget.shape,
@@ -295,7 +307,7 @@ Rect _mapRect(Rect part, Rect from, Rect to) => Rect.fromLTWH(
   part.height * to.height / from.height,
 );
 
-/// One bitmap supplies the card frame, the destination label and the thumbnail.
+/// Captures the card around the media and title that animate independently.
 class PreviewCardSnapshot {
   PreviewCardSnapshot(this.image, PreviewCardDestination destination)
     : bounds = _bitmapBounds(image),
@@ -309,7 +321,6 @@ class PreviewCardSnapshot {
         destination.bounds,
         _bitmapBounds(image),
       ),
-      titleSize = destination.title.size,
       surfaceColor = destination.surfaceColor,
       shape = destination.shape;
 
@@ -317,7 +328,6 @@ class PreviewCardSnapshot {
   final Rect bounds;
   final Rect media;
   final Rect title;
-  final Size titleSize;
   final Color surfaceColor;
   final ShapeBorder shape;
 
@@ -352,16 +362,6 @@ class PreviewCardSnapshot {
     canvas.clipRect(titleSlot, clipOp: ui.ClipOp.difference);
     canvas.drawImageRect(image, bounds, frame.bounds, paint);
     canvas.restore();
-    canvas.clipRect(frame.title);
-    final alignment = AlignmentDirectional.centerStart.resolve(
-      frame.textDirection,
-    );
-    canvas.drawImageRect(
-      image,
-      title,
-      alignment.inscribe(titleSize, frame.title),
-      paint,
-    );
     canvas.restore();
   }
 }
@@ -373,7 +373,6 @@ typedef PreviewCardFlight = ({
   Rect title,
   double progress,
   double opacity,
-  TextDirection textDirection,
 });
 
 class PreviewImageFlightPainter extends CustomPainter {
@@ -384,7 +383,7 @@ class PreviewImageFlightPainter extends CustomPainter {
     this.card,
   });
 
-  final ui.Image image;
+  final ui.Image? image;
   final PreviewImageGeometry geometry;
   final Rect source;
   final PreviewCardFlight? card;
@@ -395,6 +394,8 @@ class PreviewImageFlightPainter extends CustomPainter {
     if (frame != null && frame.opacity > 0) {
       frame.snapshot.paintFrame(canvas, frame);
     }
+    final pixels = image;
+    if (pixels == null) return;
     final incoming = frame == null
         ? 0.0
         : const Interval(0.75, 1).transform(frame.progress);
@@ -405,7 +406,7 @@ class PreviewImageFlightPainter extends CustomPainter {
       RRect.fromRectAndRadius(geometry.clip, Radius.circular(geometry.radius)),
     );
     canvas.drawImageRect(
-      image,
+      pixels,
       source,
       geometry.image,
       Paint()
@@ -431,4 +432,34 @@ class PreviewImageFlightPainter extends CustomPainter {
       geometry != oldDelegate.geometry ||
       source != oldDelegate.source ||
       card != oldDelegate.card;
+}
+
+/// Clips the existing player texture as it lands inside its rounded card.
+class PreviewVideoFlightClip extends CustomClipper<Path> {
+  const PreviewVideoFlightClip(this.geometry);
+
+  final PreviewImageGeometry geometry;
+
+  @override
+  Path getClip(Size size) {
+    final clip = Path()
+      ..addRRect(
+        RRect.fromRectAndRadius(
+          geometry.clip,
+          Radius.circular(geometry.radius),
+        ),
+      );
+    final visible = geometry.visible;
+    return visible == null
+        ? clip
+        : Path.combine(
+            ui.PathOperation.intersect,
+            clip,
+            Path()..addRect(visible),
+          );
+  }
+
+  @override
+  bool shouldReclip(PreviewVideoFlightClip oldClipper) =>
+      geometry != oldClipper.geometry;
 }

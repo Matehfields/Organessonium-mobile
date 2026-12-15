@@ -143,6 +143,7 @@ class VideoStreamPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Compon
         private val pending = ArrayDeque<Map<String, Any>>()
         private var pendingError: String? = null
         private var initialized = false
+        private var reportedDurationMs = 0L
         private var closed = false
         init {
             events.setStreamHandler(this)
@@ -194,7 +195,8 @@ class VideoStreamPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Compon
                 val size = player.videoSize
                 val rotation = if (surface.handlesCropAndRotation()) 0
                     else (player.videoFormat?.rotationDegrees ?: 0).takeIf { it in listOf(0, 90, 180, 270) } ?: 0
-                emit(mapOf("event" to "initialized", "duration" to player.duration.coerceAtLeast(0),
+                reportedDurationMs = player.duration.coerceAtLeast(0)
+                emit(mapOf("event" to "initialized", "duration" to reportedDurationMs,
                     "width" to size.width * size.pixelWidthHeightRatio.toDouble(), "height" to size.height.toDouble(),
                     "rotationCorrection" to rotation))
             }
@@ -202,6 +204,13 @@ class VideoStreamPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, Compon
             else emit(mapOf("event" to "bufferingEnd"))
             emit(mapOf("event" to "bufferingUpdate", "end" to player.bufferedPosition))
             if (state == Player.STATE_ENDED) { session.setPlaying(false); emit(mapOf("event" to "completed")) }
+        }
+        override fun onEvents(player: Player, events: Player.Events) {
+            val durationMs = player.duration
+            if (initialized && durationMs > 0 && durationMs != reportedDurationMs) {
+                reportedDurationMs = durationMs
+                emit(mapOf("event" to "durationChanged", "duration" to durationMs))
+            }
         }
         override fun onIsPlayingChanged(playing: Boolean) {
             session.setPlaying(playing)

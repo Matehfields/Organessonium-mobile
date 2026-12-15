@@ -1476,7 +1476,15 @@
   "audioPause": "Pause",
   "@audioPause": {"description": "Button to pause the audio preview."},
   "audioSeek": "Playback position",
-  "@audioSeek": {"description": "Accessibility label for the audio seek slider."},
+  "@audioSeek": {"description": "Accessibility label for the playback seek slider."},
+  "videoSkipBack": "Back 10 seconds",
+  "@videoSkipBack": {"description": "Video player button that seeks backward by 10 seconds."},
+  "videoSkipForward": "Forward 10 seconds",
+  "@videoSkipForward": {"description": "Video player button that seeks forward by 10 seconds."},
+  "videoHoldPaused": "Paused",
+  "@videoHoldPaused": {"description": "Indicator while a long press pauses video playback."},
+  "videoSpeedBoost": "2×",
+  "@videoSpeedBoost": {"description": "Indicator while a long press doubles video playback speed."},
   "retry": "Retry",
   "@retry": {
     "description": "Text for retry in settings, transfer history and file previews."

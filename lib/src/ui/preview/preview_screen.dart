@@ -38,6 +38,7 @@ import '../widgets/file_icons.dart';
 import '../widgets/thumbnail_image.dart';
 import 'audio_preview.dart';
 import 'preview_image_return.dart';
+import 'video_preview.dart';
 
 enum _MarkdownViewMode { rendered, source }
 
@@ -166,8 +167,16 @@ class _PreviewScreenState extends State<PreviewScreen>
   ({ui.Image image, PreviewCardDestination origin})? _openingMedia;
   final _previewService = PreviewService();
   final _viewportKey = GlobalKey();
+  final _videoSurfaceKey = GlobalKey();
   final _imageViews = <String, _ImagePreviewState>{};
   _PreviewImageSnapshot? _pulledImage;
+  ({
+    VideoPlayerController controller,
+    PreviewImageGeometry geometry,
+    Future<void> Function() play,
+    bool resume,
+  })?
+  _pulledVideo;
   PreviewCardSnapshot? _cardSnapshot;
   ({ModalRoute<dynamic> route, String id})? _inFlightTarget;
   PreviewImageGeometry? _landingStart;
@@ -181,6 +190,7 @@ class _PreviewScreenState extends State<PreviewScreen>
   late int _index;
   bool _pageScrollLocked = false;
   bool _controlsVisible = true;
+  bool _toolbarVisibleAtPull = true;
   bool _finishingDismiss = false;
   bool _handedOff = false;
 
@@ -256,69 +266,8 @@ class _PreviewScreenState extends State<PreviewScreen>
   @override
   Widget build(BuildContext context) {
     final current = _files[_index];
-    final strings = AppStrings.of(context);
-    final theme = Theme.of(context);
     final canDismiss = Navigator.canPop(context);
     final reducedMotion = AppMotion.reduced(context);
-    final controls = Material(
-      color: theme.colorScheme.surface,
-      child: SafeArea(
-        bottom: false,
-        child: SizedBox(
-          height: kToolbarHeight,
-          child: Row(
-            children: [
-              IconButton(
-                tooltip: MaterialLocalizations.of(context).backButtonTooltip,
-                onPressed: _requestDismiss,
-                icon: const Icon(Icons.arrow_back),
-              ),
-              Expanded(
-                child: AnimatedBuilder(
-                  animation: _pullMotion,
-                  builder: (context, child) =>
-                      Opacity(opacity: _imageInFlight ? 0 : 1, child: child),
-                  child: Text(
-                    current.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ),
-              if (!widget.readOnly && !current.isHistoricalVersion) ...[
-                IconButton(
-                  tooltip: current.favorite
-                      ? strings.removeFromFavorites
-                      : strings.addToFavorites,
-                  onPressed: () => _toggleFavorite(current),
-                  icon: Icon(
-                    current.favorite ? Icons.star_rounded : Icons.star_border,
-                  ),
-                ),
-                IconButton(
-                  tooltip: strings.moreOptions,
-                  onPressed: () => showFileActionSheet(
-                    context,
-                    current,
-                    includePreview: false,
-                  ),
-                  icon: const Icon(
-                    Symbols.more_vert_rounded,
-                    fill: 0,
-                    weight: 400,
-                    opticalSize: 24,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-
     final preview = Scaffold(
       backgroundColor: Colors.transparent,
       body: Stack(
@@ -337,14 +286,14 @@ class _PreviewScreenState extends State<PreviewScreen>
             child: AnimatedBuilder(
               animation: _sceneMotion,
               builder: (context, child) {
-                final imageInFlight = _imageInFlight;
+                final mediaInFlight = _mediaInFlight;
                 return Transform.translate(
                   offset: Offset(
                     0,
-                    imageInFlight || reducedMotion ? 0 : _pullOffset.value,
+                    mediaInFlight || reducedMotion ? 0 : _pullOffset.value,
                   ),
                   child: Opacity(
-                    opacity: _handedOff || imageInFlight
+                    opacity: _handedOff || mediaInFlight
                         ? 0
                         : reducedMotion
                         ? 1 - _landing.value
@@ -372,6 +321,7 @@ class _PreviewScreenState extends State<PreviewScreen>
                     });
                     _scheduleMetadataHydration(value);
                     _updateThumbnailWindow();
+                    if (!_controlsVisible) unawaited(_applySystemUi());
                   },
                   itemBuilder: (context, index) => _SinglePreviewPage(
                     key: ValueKey(_files[index].id),
@@ -380,6 +330,8 @@ class _PreviewScreenState extends State<PreviewScreen>
                     thumbnailProvider: _preparedThumbnails[_files[index].id],
                     active: index == _index,
                     showControls: _controlsVisible && index == _index,
+                    videoSurfaceKey: index == _index ? _videoSurfaceKey : null,
+                    onVideoControlsVisibilityChanged: _setControlsVisible,
                     sizeLoading:
                         _files[index].sizeBytes <= 0 &&
                         _metadataHydrationInFlight.contains(_files[index].id),
@@ -398,34 +350,7 @@ class _PreviewScreenState extends State<PreviewScreen>
           IgnorePointer(
             child: AnimatedBuilder(
               animation: _pullMotion,
-              builder: (context, _) {
-                final bitmap = _pulledImage;
-                if (_handedOff || bitmap == null || !_imageInFlight) {
-                  return const SizedBox.shrink();
-                }
-                final end = _landingEnd;
-                final PreviewImageGeometry geometry;
-                if (end == null) {
-                  geometry = _pulledGeometry(bitmap.geometry);
-                } else {
-                  final start = _landingStart!;
-                  final t = _landing.value;
-                  geometry = (
-                    clip: Rect.lerp(start.clip, end.clip, t)!,
-                    image: Rect.lerp(start.image, end.image, t)!,
-                    radius: ui.lerpDouble(start.radius, end.radius, t)!,
-                    visible: Rect.lerp(start.clip, end.visible, t),
-                  );
-                }
-                return CustomPaint(
-                  painter: PreviewImageFlightPainter(
-                    bitmap.image,
-                    geometry,
-                    source: bitmap.source,
-                    card: _cardFlight(geometry.clip),
-                  ),
-                );
-              },
+              builder: (context, _) => _buildReturnFlight(),
             ),
           ),
           IgnorePointer(
@@ -434,47 +359,7 @@ class _PreviewScreenState extends State<PreviewScreen>
               builder: (context, _) => _buildOpeningMedia(),
             ),
           ),
-          Positioned(
-            left: 0,
-            top: 0,
-            right: 0,
-            child: IgnorePointer(
-              ignoring: !_controlsVisible,
-              child: AnimatedSlide(
-                duration: AppMotion.duration(
-                  context,
-                  const Duration(milliseconds: 180),
-                ),
-                curve: Curves.easeOutCubic,
-                offset: _controlsVisible ? Offset.zero : const Offset(0, -1),
-                child: AnimatedOpacity(
-                  duration: AppMotion.duration(
-                    context,
-                    const Duration(milliseconds: 140),
-                  ),
-                  opacity: _controlsVisible ? 1 : 0,
-                  child: AnimatedBuilder(
-                    animation: _sceneMotion,
-                    builder: (context, child) => reducedMotion
-                        ? Opacity(opacity: 1 - _landing.value, child: child)
-                        : _imageInFlight
-                        ? child!
-                        : FractionalTranslation(
-                            translation: Offset(0, -_toolbarExitFraction),
-                            child: Opacity(
-                              opacity: _openingProgress,
-                              child: child,
-                            ),
-                          ),
-                    child: _dismissGesture(
-                      enabled: canDismiss,
-                      child: controls,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
+          _buildToolbar(current, canDismiss),
         ],
       ),
     );
@@ -491,8 +376,244 @@ class _PreviewScreenState extends State<PreviewScreen>
     );
   }
 
-  bool get _imageInFlight =>
-      _pulledImage != null && (_pullOffset.value > 0 || _finishingDismiss);
+  Widget _buildToolbar(OrganessoniumFile current, bool canDismiss) {
+    final theme = Theme.of(context);
+    final strings = AppStrings.of(context);
+    final padding = MediaQuery.paddingOf(context);
+    final direction = Directionality.of(context);
+    final sign = direction == TextDirection.ltr ? 1.0 : -1.0;
+    final hasActions = !widget.readOnly && !current.isHistoricalVersion;
+    final leading = IconButton(
+      tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+      onPressed: _requestDismiss,
+      icon: const Icon(Icons.arrow_back),
+    );
+    final actions = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (hasActions) ...[
+          IconButton(
+            tooltip: current.favorite
+                ? strings.removeFromFavorites
+                : strings.addToFavorites,
+            onPressed: () => _toggleFavorite(current),
+            icon: Icon(
+              current.favorite ? Icons.star_rounded : Icons.star_border,
+            ),
+          ),
+          IconButton(
+            tooltip: strings.moreOptions,
+            onPressed: () =>
+                showFileActionSheet(context, current, includePreview: false),
+            icon: const Icon(Symbols.more_vert_rounded),
+          ),
+        ],
+      ],
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) => AnimatedBuilder(
+        animation: _sceneMotion,
+        builder: (context, _) {
+          final width = constraints.maxWidth;
+          final height = padding.top + kToolbarHeight;
+          final bar = Rect.fromLTWH(0, 0, width, height);
+          const buttonWidth = 48.0;
+          final actionsWidth = hasActions ? 2 * buttonWidth : 0.0;
+          final titleStart = Rect.fromLTRB(
+            padding.left + (sign > 0 ? buttonWidth : actionsWidth),
+            padding.top,
+            width - padding.right - (sign > 0 ? actionsWidth : buttonWidth),
+            height,
+          );
+          final geometry = _returnGeometry();
+          final frame = geometry == null ? null : _cardFlight(geometry.clip);
+          final exit = _toolbarExitFraction;
+          final travel = frame == null ? 0.0 : exit;
+          final lift = frame == null && !AppMotion.reduced(context)
+              ? -height * exit
+              : 0.0;
+          final opacity = AppMotion.reduced(context)
+              ? 1 - _landing.value
+              : _openingProgress;
+          final destination = _cardDestination;
+          final titleRect = Rect.lerp(titleStart, frame?.title, travel)!;
+          final targetHeight = geometry != null && frame != null
+              ? math.max(
+                  geometry.clip.top - frame.bounds.top,
+                  frame.title.height,
+                )
+              : 0.0;
+          final cardHeader = frame == null
+              ? bar
+              : Rect.fromLTWH(
+                  frame.bounds.left,
+                  frame.bounds.top,
+                  frame.bounds.width,
+                  targetHeight,
+                );
+          final chromeRect = Rect.lerp(bar, cardHeader, travel)!;
+          final sourceStyle = theme.textTheme.titleMedium?.copyWith(
+            color: theme.colorScheme.onSurface,
+            fontWeight: FontWeight.w700,
+          );
+          final titleStyle = TextStyle.lerp(
+            sourceStyle,
+            destination?.titleStyle ?? sourceStyle,
+            travel,
+          );
+          final duration = AppMotion.duration(
+            context,
+            const Duration(milliseconds: 150),
+          );
+          final canUseToolbar =
+              (frame == null ? _controlsVisible : _toolbarVisibleAtPull) &&
+              !_handedOff;
+          Widget chrome(Widget child) => AnimatedOpacity(
+            duration: duration,
+            opacity: canUseToolbar ? 1 : 0,
+            child: child,
+          );
+
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned.fromRect(
+                rect: chromeRect.shift(Offset(0, lift)),
+                child: IgnorePointer(
+                  ignoring: !canUseToolbar,
+                  child: chrome(
+                    _dismissGesture(
+                      enabled: canDismiss,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surface.withValues(
+                            alpha: opacity * (1 - travel),
+                          ),
+                          borderRadius: BorderRadius.circular(14 * travel),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: padding.left,
+                right: padding.right,
+                top: padding.top + lift,
+                height: kToolbarHeight,
+                child: IgnorePointer(
+                  ignoring: !canUseToolbar,
+                  child: chrome(
+                    _dismissGesture(
+                      enabled: canDismiss,
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: Opacity(
+                          opacity: opacity * (1 - travel),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Transform.translate(
+                                offset: Offset(-56 * travel * sign, 0),
+                                child: leading,
+                              ),
+                              Transform.translate(
+                                offset: Offset(104 * travel * sign, 0),
+                                child: actions,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Positioned.fromRect(
+                rect: titleRect.shift(Offset(0, lift)),
+                child: IgnorePointer(
+                  child: AnimatedOpacity(
+                    duration: frame == null ? duration : Duration.zero,
+                    opacity: _handedOff
+                        ? 0
+                        : opacity * (canUseToolbar ? 1 : travel),
+                    child: Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: Text(
+                        current.name,
+                        style: titleStyle,
+                        maxLines: travel > .55
+                            ? destination?.titleMaxLines ?? 1
+                            : 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  PreviewImageGeometry? get _flightOrigin =>
+      _pulledVideo?.geometry ?? _pulledImage?.geometry;
+
+  bool get _mediaInFlight =>
+      _flightOrigin != null && (_pullOffset.value > 0 || _finishingDismiss);
+
+  PreviewImageGeometry? _returnGeometry() {
+    final origin = _flightOrigin;
+    if (origin == null || !_mediaInFlight || _handedOff) return null;
+    final end = _landingEnd;
+    if (end == null) return _pulledGeometry(origin);
+    final start = _landingStart!;
+    final t = _landing.value;
+    return (
+      clip: Rect.lerp(start.clip, end.clip, t)!,
+      image: Rect.lerp(start.image, end.image, t)!,
+      radius: ui.lerpDouble(start.radius, end.radius, t)!,
+      visible: Rect.lerp(start.clip, end.visible, t),
+    );
+  }
+
+  Widget _buildReturnFlight() {
+    final geometry = _returnGeometry();
+    if (geometry == null) return const SizedBox.shrink();
+    final bitmap = _pulledImage;
+    final frame = CustomPaint(
+      painter: PreviewImageFlightPainter(
+        bitmap?.image,
+        geometry,
+        source: bitmap?.source ?? Rect.zero,
+        card: _cardFlight(geometry.clip),
+      ),
+    );
+    final video = _pulledVideo;
+    if (video == null) return frame;
+    // Texture-backed video keeps the decoder's displayed frame available until
+    // the route hands off to the real thumbnail in the source card.
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        frame,
+        ClipPath(
+          clipper: PreviewVideoFlightClip(geometry),
+          child: Stack(
+            children: [
+              Positioned.fromRect(
+                rect: geometry.image,
+                child: VideoPlayer(video.controller),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 
   double get _openingProgress {
     final animation = _openingAnimation;
@@ -583,7 +704,6 @@ class _PreviewScreenState extends State<PreviewScreen>
       title: follow(destination.title),
       progress: progress,
       opacity: ui.lerpDouble(pullOpacity, 1, progress)!,
-      textDirection: Directionality.of(context),
     );
   }
 
@@ -674,7 +794,7 @@ class _PreviewScreenState extends State<PreviewScreen>
   }
 
   void _beginPull(ModalRoute<dynamic>? route) {
-    if (_pulledImage != null || AppMotion.reduced(context)) return;
+    if (_flightOrigin != null || AppMotion.reduced(context)) return;
     final viewport = _viewport;
     final origin = route is _PreviewPageRoute ? route.sourceRoute : null;
     final file = _files[_index];
@@ -694,8 +814,10 @@ class _PreviewScreenState extends State<PreviewScreen>
     final card = PreviewCardSnapshot(image, destination);
     _cardSnapshot = card;
     _cardDestination = destination;
+    _toolbarVisibleAtPull = _controlsVisible;
+    if (kind == PreviewKind.video) _freezeVideo(viewport);
     _pulledImage = _imageViews[file.id]?.snapshotFor(viewport);
-    if (_pulledImage == null) {
+    if (_flightOrigin == null) {
       final thumbnail = _sourceThumbnail(file);
       final source = thumbnail == null
           ? card.media
@@ -725,13 +847,54 @@ class _PreviewScreenState extends State<PreviewScreen>
     PreviewCardTarget.setInFlight(origin, cardId, true);
   }
 
-  void _releasePull() {
+  void _freezeVideo(RenderBox viewport) {
+    final surface = _videoSurfaceKey.currentContext;
+    final box = surface?.findRenderObject();
+    final page = surface?.findAncestorStateOfType<_SinglePreviewPageState>();
+    final controller = page?._videoController;
+    if (controller == null ||
+        !controller.value.isInitialized ||
+        controller.value.hasError ||
+        box is! RenderBox ||
+        !box.attached ||
+        !box.hasSize) {
+      return;
+    }
+    final bounds = PreviewFlightCapture.boundsIn(box, viewport);
+    if (bounds.isEmpty || !bounds.isFinite) return;
+    final playing = controller.value.isPlaying;
+    _pulledVideo = (
+      controller: controller,
+      geometry: (clip: bounds, image: bounds, radius: 0, visible: null),
+      play: page?._videoPlayback?.play ?? controller.play,
+      resume: playing,
+    );
+    unawaited(_setFlightPlayback(controller.pause));
+  }
+
+  Future<void> _setFlightPlayback(Future<void> Function() change) async {
+    try {
+      await change();
+    } catch (error) {
+      // The player can close when the app loses its preview session.
+      PreviewDiagnostics.instance.event(
+        'ui.video_flight_playback_error',
+        fields: {'errorType': error.runtimeType.toString()},
+      );
+    }
+  }
+
+  void _releasePull({bool resumeVideo = true}) {
     final target = _inFlightTarget;
     if (target != null) {
       PreviewCardTarget.setInFlight(target.route, target.id, false);
     }
     _inFlightTarget = null;
+    final video = _pulledVideo;
     _disposeFlightSnapshots();
+    if (resumeVideo && video?.resume == true) {
+      unawaited(_setFlightPlayback(video!.play));
+    }
     _landingStart = null;
     _landingEnd = null;
     _cardDestination = null;
@@ -741,6 +904,7 @@ class _PreviewScreenState extends State<PreviewScreen>
   void _disposeFlightSnapshots() {
     _pulledImage?.image.dispose();
     _pulledImage = null;
+    _pulledVideo = null;
     _cardSnapshot?.image.dispose();
     _cardSnapshot = null;
   }
@@ -768,7 +932,7 @@ class _PreviewScreenState extends State<PreviewScreen>
       _beginPull(route);
       if (route is _PreviewPageRoute) route.revealSource(true);
       final wasOpening = route is _PreviewPageRoute && route.finishOpening();
-      if (wasOpening || _pullOffset.value == 0 || _pulledImage == null) {
+      if (wasOpening || _pullOffset.value == 0 || _flightOrigin == null) {
         // Measure in the final viewport after revealing and painting the source.
         await WidgetsBinding.instance.endOfFrame;
         if (!mounted) return;
@@ -802,7 +966,7 @@ class _PreviewScreenState extends State<PreviewScreen>
     if (!mounted) return;
     if (dismiss && route?.isCurrent == true && Navigator.canPop(context)) {
       setState(() => _handedOff = true);
-      _releasePull();
+      _releasePull(resumeVideo: false);
       if (route is _PreviewPageRoute) route.completePull();
       unawaited(_restoreSystemUiAfterPreview());
       Navigator.of(context).pop();
@@ -815,10 +979,10 @@ class _PreviewScreenState extends State<PreviewScreen>
   }
 
   bool _prepareLanding() {
-    final bitmap = _pulledImage;
+    final geometry = _flightOrigin;
     final target = _inFlightTarget;
     final viewport = _viewport;
-    if (bitmap == null || target == null || viewport == null) return false;
+    if (geometry == null || target == null || viewport == null) return false;
     final destination = PreviewCardTarget.visibleIn(
       target.route,
       target.id,
@@ -826,12 +990,12 @@ class _PreviewScreenState extends State<PreviewScreen>
     );
     if (destination == null) return false;
     final bounds = destination.media;
-    final size = bitmap.source.size;
+    final size = _pulledImage?.source.size ?? geometry.image.size;
     final scale = math.max(
       bounds.width / size.width,
       bounds.height / size.height,
     );
-    _landingStart = _pulledGeometry(bitmap.geometry);
+    _landingStart = _pulledGeometry(geometry);
     _landingEnd = (
       clip: bounds,
       image: Rect.fromCenter(
@@ -1058,9 +1222,14 @@ class _PreviewScreenState extends State<PreviewScreen>
     }
   }
 
-  void _toggleControls() {
-    setState(() => _controlsVisible = !_controlsVisible);
-    unawaited(_applySystemUi());
+  void _toggleControls() => _setControlsVisible(!_controlsVisible);
+
+  void _setControlsVisible(bool visible) {
+    if (!mounted || _controlsVisible == visible) return;
+    setState(() => _controlsVisible = visible);
+    if (!_isVideoPage && _pullOffset.value == 0 && !_finishingDismiss) {
+      unawaited(_applySystemUi());
+    }
   }
 
   Future<void> _restoreSystemUiAfterPreview() async {
@@ -1078,11 +1247,14 @@ class _PreviewScreenState extends State<PreviewScreen>
     );
   }
 
+  bool get _isVideoPage =>
+      _previewService.kindFor(_files[_index]) == PreviewKind.video;
+
   Future<void> _applySystemUi() async {
     if (!mounted) {
       return;
     }
-    if (!_controlsVisible) {
+    if (!_controlsVisible && !_isVideoPage) {
       await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
       return;
     }
@@ -1123,6 +1295,8 @@ class _SinglePreviewPage extends StatefulWidget {
     required this.thumbnailProvider,
     required this.active,
     required this.showControls,
+    required this.videoSurfaceKey,
+    required this.onVideoControlsVisibilityChanged,
     required this.sizeLoading,
     required this.sizeKnown,
     required this.onToggleControls,
@@ -1135,6 +1309,8 @@ class _SinglePreviewPage extends StatefulWidget {
   final ThumbnailImage? thumbnailProvider;
   final bool active;
   final bool showControls;
+  final GlobalKey? videoSurfaceKey;
+  final ValueChanged<bool> onVideoControlsVisibilityChanged;
   final bool sizeLoading;
   final bool sizeKnown;
   final VoidCallback onToggleControls;
@@ -1188,7 +1364,21 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
           oldWidget.file.videoPreviewChunkMessageIds,
           widget.file.videoPreviewChunkMessageIds,
         );
-    if (previewMetadataChanged) {
+    final kind = _previewService.kindFor(widget.file);
+    // Streaming resolves the full message itself. Its first metadata update
+    // must not tear down an already opening or playing decoder.
+    final hydratedVideoSummary =
+        kind == PreviewKind.video &&
+        _previewService.kindFor(oldWidget.file) == PreviewKind.video &&
+        !fileChanged &&
+        !oldWidget.file.hasPayloadChunks &&
+        oldWidget.file.namesMessageId.isNotEmpty &&
+        oldWidget.file.namesMessageId == widget.file.namesMessageId &&
+        oldWidget.file.threadId == widget.file.threadId &&
+        (oldWidget.file.versionId.isEmpty ||
+            oldWidget.file.versionId == widget.file.versionId);
+    final reload = previewMetadataChanged && !hydratedVideoSummary;
+    if (reload) {
       _release(oldWidget.file);
       _disposeVideoController();
       _resolvedPath = null;
@@ -1196,7 +1386,6 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
       _previewDownloadProgress.value = 0;
       _loadScheduled = false;
     }
-    final kind = _previewService.kindFor(widget.file);
     if (!widget.active &&
         oldWidget.active &&
         (kind == PreviewKind.video ||
@@ -1207,7 +1396,7 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
       _pathFuture = null;
       _loadScheduled = false;
     }
-    if (widget.active && (!oldWidget.active || previewMetadataChanged)) {
+    if (widget.active && (!oldWidget.active || reload)) {
       _scheduleLoad();
     }
   }
@@ -1243,15 +1432,18 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
           if (kind == PreviewKind.image) return _photoPlaceholder();
-          final loading = ValueListenableBuilder<double>(
+          if (kind == PreviewKind.video) {
+            final poster = _thumbnailWidget();
+            return Stack(
+              fit: StackFit.expand,
+              children: [?poster, const VideoLoadingIndicator()],
+            );
+          }
+          return ValueListenableBuilder<double>(
             valueListenable: _previewDownloadProgress,
             builder: (context, progress, _) =>
                 _FullScreenPreviewProgressIndicator(progress: progress),
           );
-          final poster = kind == PreviewKind.video ? _thumbnailWidget() : null;
-          return poster == null
-              ? loading
-              : Stack(fit: StackFit.expand, children: [poster, loading]);
         }
         final previewError = snapshot.error;
         if (previewError != null || snapshot.data == null) {
@@ -1279,13 +1471,21 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
             onPageScrollLockChanged: widget.onPageScrollLockChanged,
             placeholder: _photoPlaceholder(),
           ),
-          PreviewKind.video => _VideoPreview(
-            file: widget.file,
-            controller: payload.videoController,
-            onRetry: _retry,
-            onToggleControls: widget.onToggleControls,
-            onPageScrollLockChanged: widget.onPageScrollLockChanged,
-          ),
+          PreviewKind.video =>
+            payload.videoController == null
+                ? fallback(onRetry: _retry)
+                : VideoPreview(
+                    key: ObjectKey(payload.videoController),
+                    controller: payload.videoController!,
+                    play: _videoPlayback?.play ?? payload.videoController!.play,
+                    surfaceKey: widget.videoSurfaceKey,
+                    showControls: widget.showControls,
+                    onControlsVisibilityChanged:
+                        widget.onVideoControlsVisibilityChanged,
+                    onPageScrollLockChanged: widget.onPageScrollLockChanged,
+                    errorBuilder: (error) =>
+                        fallback(error: error, onRetry: _retry),
+                  ),
           PreviewKind.audio =>
             payload.videoController == null
                 ? fallback(onRetry: _retry)
@@ -1382,7 +1582,6 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
       final playback = await state.openVideoPreview(
         widget.file,
         cancelToken: token,
-        onProgress: (progress) => _setPreviewDownloadProgress(progress * .9),
       );
       if (playback != null) {
         if (!mounted ||
@@ -1411,7 +1610,7 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
         maxDownloadBytes: kind == PreviewKind.text
             ? PreviewService.maxTextPreviewBytes
             : null,
-        onProgress: kind == PreviewKind.image
+        onProgress: kind == PreviewKind.image || kind == PreviewKind.video
             ? null
             : (progress, _) => _setPreviewDownloadProgress(
                 usesPlayer ? progress * .9 : progress,
@@ -1606,124 +1805,6 @@ class _PreviewPayload {
 
   final String path;
   final VideoPlayerController? videoController;
-}
-
-class _VideoPreview extends StatefulWidget {
-  const _VideoPreview({
-    required this.file,
-    required this.controller,
-    required this.onRetry,
-    required this.onToggleControls,
-    required this.onPageScrollLockChanged,
-  });
-
-  final OrganessoniumFile file;
-  final VideoPlayerController? controller;
-  final VoidCallback onRetry;
-  final VoidCallback onToggleControls;
-  final ValueChanged<bool> onPageScrollLockChanged;
-
-  @override
-  State<_VideoPreview> createState() => _VideoPreviewState();
-}
-
-class _VideoPreviewState extends State<_VideoPreview> {
-  @override
-  void dispose() {
-    widget.onPageScrollLockChanged(false);
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final controller = widget.controller;
-    if (controller == null || !controller.value.isInitialized) {
-      return _UnsupportedPreview(file: widget.file, onRetry: widget.onRetry);
-    }
-    return GestureDetector(
-      onTap: widget.onToggleControls,
-      onLongPressStart: (_) => widget.onPageScrollLockChanged(true),
-      onLongPressEnd: (_) => widget.onPageScrollLockChanged(false),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Center(
-            child: AspectRatio(
-              aspectRatio: controller.value.aspectRatio,
-              child: VideoPlayer(controller),
-            ),
-          ),
-          ValueListenableBuilder<VideoPlayerValue>(
-            valueListenable: controller,
-            builder: (context, value, child) {
-              if (value.hasError) {
-                return _UnsupportedPreview(
-                  file: widget.file,
-                  error: value.errorDescription,
-                  onRetry: widget.onRetry,
-                );
-              }
-              if (value.isBuffering) {
-                return const _FullScreenPreviewProgressIndicator();
-              }
-              if (value.isPlaying) {
-                return const SizedBox.shrink();
-              }
-              return GestureDetector(
-                onTap: _togglePlayback,
-                child: Container(
-                  width: 74,
-                  height: 74,
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.46),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    Icons.play_arrow,
-                    size: 46,
-                    color: theme.colorScheme.onSurface,
-                  ),
-                ),
-              );
-            },
-          ),
-          Positioned(
-            left: 16,
-            right: 16,
-            bottom: 18,
-            child: VideoProgressIndicator(
-              controller,
-              allowScrubbing: true,
-              colors: VideoProgressColors(
-                playedColor: theme.colorScheme.primary,
-                bufferedColor: theme.colorScheme.primary.withValues(
-                  alpha: 0.28,
-                ),
-                backgroundColor: theme.colorScheme.outline.withValues(
-                  alpha: 0.24,
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _togglePlayback() {
-    final controller = widget.controller;
-    if (controller == null || !controller.value.isInitialized) {
-      return;
-    }
-    setState(() {
-      if (controller.value.isPlaying) {
-        controller.pause();
-      } else {
-        controller.play();
-      }
-    });
-  }
 }
 
 int _fullPreviewCacheWidth(BuildContext context, double logicalWidth) {
