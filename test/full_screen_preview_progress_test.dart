@@ -170,7 +170,7 @@ void main() {
                   )
                   .painter!
               as PreviewImageFlightPainter;
-      expect(painter.image.isCloneOf(thumb), isTrue);
+      expect(painter.image?.isCloneOf(thumb), isTrue);
       expect(painter.geometry.clip.height, greaterThan(start.height));
       expect(state.requestedOriginal, isTrue);
       expect(state.reportProgress, isNull);

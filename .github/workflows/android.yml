@@ -13,6 +13,10 @@ on:
         type: boolean
         required: true
         default: true
+      release_tag:
+        description: Publish the matching draft if the Android and Discord checks pass
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -178,7 +182,11 @@ jobs:
 
   publish-release-apk:
     name: Publish the Android APK with the distribution certificate
-    if: github.event_name == 'release' && github.repository == 'Matehfields/Organessonium-Mobile'
+    if: >-
+      github.repository == 'Matehfields/Organessonium-Mobile' &&
+      (github.event_name == 'release' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      inputs.require_discord && inputs.release_tag != ''))
     needs: android
     runs-on: ubuntu-24.04
     environment: android-release
@@ -186,10 +194,20 @@ jobs:
       actions: read
       contents: write
     env:
-      RELEASE_TAG: ${{ github.event.release.tag_name }}
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
       RELEASE_ASSET: Organessonium-Android.apk
       RELEASE_CERTIFICATE_SHA256: b5b50039498b2aaa9bb42bada5cd87ed3b3ad8f51f37e0044deb2b7223b85e20
     steps:
+      - name: Verify the draft matches this run
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          draft="$(gh release view --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft -- "$RELEASE_TAG")"
+          commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)"
+          test "$draft" = true
+          test "$commit" = "$GITHUB_SHA"
+
       - name: Check for an attached release APK
         id: release-asset
         env:
@@ -254,3 +272,9 @@ jobs:
           if [ "$ASSET_EXISTS" != true ]; then
             gh release upload --repo "$GITHUB_REPOSITORY" -- "$RELEASE_TAG" "$apk"
           fi
+
+      - name: Publish the verified draft
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit --repo "$GITHUB_REPOSITORY" --draft=false --latest -- "$RELEASE_TAG"

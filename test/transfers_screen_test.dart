@@ -71,7 +71,7 @@ void main() {
     await tester.tap(find.text('Second transfer'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 35));
-    expect(flight().image.isCloneOf(thumbnail), isTrue);
+    expect(flight().image?.isCloneOf(thumbnail), isTrue);
     expect(flight().geometry.clip.center.dx, greaterThan(180));
     await tester.pumpAndSettle();
     final fallback = find.descendant(
