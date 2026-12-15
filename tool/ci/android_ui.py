@@ -115,7 +115,7 @@ class Android:
 
     def nodes(self):
         raw = self.adb(
-            "shell", "ui=/data/local/tmp/org-ci-ui.xml; "
+            "shell", "umask 077; ui=/data/local/tmp/org-ci-ui.xml; "
             "trap 'rm -f \"$ui\"' EXIT; "
             "rm -f \"$ui\" && uiautomator dump \"$ui\" >/dev/null && cat \"$ui\"",
             timeout=15, required=False,
@@ -199,11 +199,34 @@ class Android:
         self.write(identifier)
         self.adb("shell", "input", "keyevent", "KEYCODE_BACK")
 
+    def fill_bot_token(self, token):
+        # Use the native editor in its visible, no-suggestions mode. Inspect
+        # the value in memory only, then restore masking before continuing.
+        self.tap("Show token")
+        try:
+            self.press(self.editor())
+            self.write(token)
+
+            def matches(nodes):
+                return next((node for node in nodes
+                             if node.get("class") == "android.widget.EditText"
+                             and node.get("text") == token), None)
+
+            try:
+                self.wait(matches, "exact token entry", timeout=10)
+            except CheckError:
+                self.adb("shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A")
+                self.key("KEYCODE_DEL")
+                for start in range(0, len(token), 8):
+                    self.write(token[start:start + 8])
+                self.wait(matches, "exact token entry after retry", timeout=10)
+        finally:
+            self.key("KEYCODE_BACK")
+            self.tap("Hide token")
+
     def connect(self, token, channels, recovery, password):
         self.show_setup()
-        self.press(self.editor(native=True))
-        self.write(token)
-        self.key("KEYCODE_BACK")
+        self.fill_bot_token(token)
         if channels:
             self.tap("Enter IDs manually")
             for label, channel in channels.items():
