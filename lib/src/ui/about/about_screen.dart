@@ -6,6 +6,8 @@ import '../../config/app_links.dart';
 import '../../l10n/app_strings.dart';
 import '../widgets/organessonium_logo.dart';
 
+const _githubMark = AssetImage('assets/images/github-mark.png');
+
 class AboutScreen extends StatefulWidget {
   const AboutScreen({super.key});
 
@@ -14,14 +16,13 @@ class AboutScreen extends StatefulWidget {
 }
 
 class _AboutScreenState extends State<AboutScreen> {
-  static final _githubProfile = Uri.parse('https://github.com/Matehfields');
   late final Future<PackageInfo> _packageInfo = PackageInfo.fromPlatform();
 
-  Future<void> _openGithub() async {
+  Future<void> _openGithub(Uri destination) async {
     final strings = AppStrings.of(context);
     try {
       final opened = await launchUrl(
-        _githubProfile,
+        destination,
         mode: LaunchMode.externalApplication,
       );
       if (!opened && mounted) {
@@ -90,12 +91,12 @@ class _AboutScreenState extends State<AboutScreen> {
                       );
                   return Align(
                     alignment: Alignment.topCenter,
-                    child: Padding(
+                    child: SingleChildScrollView(
                       padding: EdgeInsets.fromLTRB(
                         horizontalPadding,
                         topPadding,
                         horizontalPadding,
-                        0,
+                        12,
                       ),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -160,6 +161,22 @@ class _AboutScreenState extends State<AboutScreen> {
                             trailing: const Icon(Icons.open_in_new),
                             onTap: _openPrivacyPolicy,
                           ),
+                          ListTile(
+                            dense: compact,
+                            visualDensity: compact
+                                ? VisualDensity.compact
+                                : null,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                            ),
+                            leading: const ImageIcon(_githubMark),
+                            title: Text(strings.githubProject),
+                            subtitle: Text(
+                              AppLinks.githubProject.pathSegments.join('/'),
+                            ),
+                            trailing: const Icon(Icons.open_in_new),
+                            onTap: () => _openGithub(AppLinks.githubProject),
+                          ),
                         ],
                       ),
                     ),
@@ -167,7 +184,9 @@ class _AboutScreenState extends State<AboutScreen> {
                 },
               ),
             ),
-            _AboutFooter(onOpenGithub: _openGithub),
+            _AboutFooter(
+              onOpenGithub: () => _openGithub(AppLinks.githubProfile),
+            ),
           ],
         ),
       ),
@@ -213,7 +232,7 @@ class _AboutFooter extends StatelessWidget {
             key: const Key('about_github'),
             tooltip: strings.github,
             onPressed: onOpenGithub,
-            icon: const Icon(Icons.code_rounded),
+            icon: const ImageIcon(_githubMark),
             iconSize: 22,
             color: theme.colorScheme.onSurfaceVariant,
           ),

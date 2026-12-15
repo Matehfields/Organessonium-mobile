@@ -5,6 +5,8 @@ import 'package:material_loading_indicator/loading_indicator.dart'
 class AppMotion {
   const AppMotion._();
 
+  static const folderNavigation = Duration(milliseconds: 240);
+
   static bool reduced(BuildContext context) {
     return MediaQuery.maybeOf(context)?.disableAnimations ?? false;
   }

@@ -257,7 +257,6 @@ class _OrganessoniumShellState extends State<OrganessoniumShell>
     final state = AppScope.watch(context, AppAspect.navigation);
     AppScope.watch(context, AppAspect.catalog);
     final strings = AppStrings.of(context);
-    final inFolder = state.currentPath != '/';
     final size = MediaQuery.sizeOf(context);
     final landscape = size.width > size.height && size.width >= 700;
     final view = View.of(context);
@@ -303,7 +302,6 @@ class _OrganessoniumShellState extends State<OrganessoniumShell>
       selectedItems: selectedItems,
       selectionCount: selectionCount,
       index: _index,
-      inFolder: inFolder,
       landscape: landscape,
       topBarExtent: topBarExtent,
       topBarHiddenOffset: _topBarHiddenOffset,
@@ -1345,7 +1343,6 @@ class _ShellContent extends StatelessWidget {
     required this.selectedItems,
     required this.selectionCount,
     required this.index,
-    required this.inFolder,
     required this.landscape,
     required this.topBarExtent,
     required this.topBarHiddenOffset,
@@ -1372,7 +1369,6 @@ class _ShellContent extends StatelessWidget {
   final List<OrganessoniumFile> selectedItems;
   final int selectionCount;
   final int index;
-  final bool inFolder;
   final bool landscape;
   final double topBarExtent;
   final ValueListenable<double> topBarHiddenOffset;
@@ -1401,18 +1397,6 @@ class _ShellContent extends StatelessWidget {
         !selectionActive &&
         !state.startupLoading &&
         OpeningLogoFlightScope.maybeOf(context)?.active != true;
-    final commonTop = landscape
-        ? _LandscapeSearchHeader(
-            onSearch: onSearch,
-            searchIntroAnimation: searchIntroAnimation,
-            searchRouteAnimation: searchRouteAnimation,
-          )
-        : _DriveSearchBar(
-            onMenu: onMenu,
-            onSearch: onSearch,
-            searchIntroAnimation: searchIntroAnimation,
-            searchRouteAnimation: searchRouteAnimation,
-          );
     final top = selectionActive
         ? _SelectionTopBar(
             items: selectedItems,
@@ -1422,28 +1406,29 @@ class _ShellContent extends StatelessWidget {
             onMove: onMoveSelected,
             onAction: onSelectionAction,
           )
-        : inFolder
-        ? Stack(
-            fit: StackFit.expand,
-            children: [
-              commonTop,
-              _SlidingFolderTopBar(
-                pageController: pageController,
-                child: ColoredBox(
-                  color: theme.scaffoldBackgroundColor,
-                  child: _FolderTopBar(
-                    title: _folderTitle(state.currentPath, strings),
-                    currentPath: state.currentPath,
-                    onBack: onBackFromFolder,
-                    onMoveToParent: onMoveToParent,
-                    onSearch: onSearch,
-                    onMenu: onFolderMenu,
-                  ),
-                ),
-              ),
-            ],
-          )
-        : commonTop;
+        : _FolderNavigationHeader(
+            path: state.currentPath,
+            pageController: pageController,
+            duration: index == 0
+                ? AppMotion.duration(context, AppMotion.folderNavigation)
+                : Duration.zero,
+            searchBar: (progress) => _DriveSearchBar(
+              onMenu: onMenu,
+              onSearch: onSearch,
+              searchIntroAnimation: searchIntroAnimation,
+              searchRouteAnimation: searchRouteAnimation,
+              landscape: landscape,
+              folderProgress: progress,
+            ),
+            folderBar: (path) => _FolderTopBar(
+              title: _folderTitle(path, strings),
+              currentPath: path,
+              onBack: onBackFromFolder,
+              onMoveToParent: onMoveToParent,
+              onSearch: onSearch,
+              onMenu: onFolderMenu,
+            ),
+          );
 
     final topBarContentExtent = topBarExtent - (state.offline ? 30.0 : 0.0);
     final header = KeyedSubtree(
@@ -1668,31 +1653,92 @@ class _TabOverscrollFeedbackState extends State<_TabOverscrollFeedback> {
   }
 }
 
-class _SlidingFolderTopBar extends StatelessWidget {
-  const _SlidingFolderTopBar({
+class _FolderNavigationHeader extends StatefulWidget {
+  const _FolderNavigationHeader({
+    required this.path,
     required this.pageController,
-    required this.child,
+    required this.duration,
+    required this.searchBar,
+    required this.folderBar,
   });
 
+  final String path;
   final PageController pageController;
-  final Widget child;
+  final Duration duration;
+  final Widget Function(double progress) searchBar;
+  final Widget Function(String path) folderBar;
+
+  @override
+  State<_FolderNavigationHeader> createState() =>
+      _FolderNavigationHeaderState();
+}
+
+class _FolderNavigationHeaderState extends State<_FolderNavigationHeader> {
+  late String _folderPath = widget.path;
+
+  @override
+  void didUpdateWidget(covariant _FolderNavigationHeader oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Keep the departing folder title visible while the header folds back.
+    if (widget.path != '/') _folderPath = widget.path;
+  }
 
   @override
   Widget build(BuildContext context) {
+    final controller = widget.pageController;
+    final inFolder = widget.path != '/';
+    final background = Theme.of(context).scaffoldBackgroundColor;
     return LayoutBuilder(
-      builder: (context, constraints) => AnimatedBuilder(
-        animation: pageController,
-        child: child,
-        builder: (context, child) {
-          final currentPage = pageController.hasClients
-              ? pageController.page ?? pageController.initialPage.toDouble()
-              : pageController.initialPage.toDouble();
-          final progress = currentPage.clamp(0.0, 1.0).toDouble();
-          return Transform.translate(
-            offset: Offset(-constraints.maxWidth * progress, 0),
-            child: child,
-          );
-        },
+      builder: (context, constraints) => TweenAnimationBuilder<double>(
+        tween: Tween<double>(end: inFolder ? 1 : 0),
+        duration: widget.duration,
+        curve: Curves.easeInOutCubic,
+        child: widget.folderBar(_folderPath),
+        builder: (context, progress, folderBar) => AnimatedBuilder(
+          animation: controller,
+          child: folderBar,
+          builder: (context, folderBar) {
+            final page = controller.hasClients
+                ? controller.page ?? controller.initialPage.toDouble()
+                : controller.initialPage.toDouble();
+            final pageOffset = page.clamp(0.0, 1.0);
+            final onFiles = pageOffset == 0;
+            final folderInteractive = inFolder && pageOffset < 0.5;
+            return Stack(
+              fit: StackFit.expand,
+              clipBehavior: Clip.hardEdge,
+              children: [
+                ExcludeSemantics(
+                  excluding: folderInteractive,
+                  child: IgnorePointer(
+                    ignoring: folderInteractive,
+                    child: widget.searchBar(onFiles ? progress : 0),
+                  ),
+                ),
+                if (progress > 0 && pageOffset < 1)
+                  Transform.translate(
+                    offset: Offset(-constraints.maxWidth * pageOffset, 0),
+                    child: ColoredBox(
+                      color: onFiles ? Colors.transparent : background,
+                      child: ExcludeSemantics(
+                        excluding: !folderInteractive,
+                        child: IgnorePointer(
+                          ignoring: !folderInteractive,
+                          child: Opacity(
+                            opacity: Curves.easeIn.transform(progress),
+                            child: Transform.translate(
+                              offset: Offset(12 * (1 - progress), 0),
+                              child: folderBar,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -2106,95 +2152,22 @@ class _RailAddButton extends StatelessWidget {
   }
 }
 
-class _LandscapeSearchHeader extends StatelessWidget {
-  const _LandscapeSearchHeader({
-    required this.onSearch,
-    required this.searchIntroAnimation,
-    required this.searchRouteAnimation,
-  });
-
-  final VoidCallback onSearch;
-  final Animation<double> searchIntroAnimation;
-  final Animation<double> searchRouteAnimation;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final strings = AppStrings.of(context);
-    final foreground = theme.colorScheme.onSurfaceVariant.withValues(
-      alpha: 0.92,
-    );
-    return AnimatedBuilder(
-      animation: searchRouteAnimation,
-      builder: (context, child) {
-        final progress = searchRouteAnimation.value.clamp(0.0, 1.0);
-        final chromeOpacity = 1 - progress;
-        final searchRight = 64 + ((16 - 64) * progress);
-        return Stack(
-          clipBehavior: Clip.hardEdge,
-          children: [
-            Positioned(
-              left: 16,
-              right: searchRight,
-              top: 11,
-              height: 48,
-              child: Material(
-                color: theme.colorScheme.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(24),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  onTap: onSearch,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 18),
-                    child: Row(
-                      children: [
-                        Icon(Icons.search, color: foreground, size: 26),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: _SearchIntroLabel(
-                            animation: searchIntroAnimation,
-                            finalLabel: strings.searchDrive,
-                            foreground: foreground,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            Positioned(
-              top: 19,
-              right: 16 - (48 * progress),
-              child: IgnorePointer(
-                ignoring: progress > 0,
-                child: Opacity(
-                  opacity: chromeOpacity,
-                  child: OpeningLogoTarget(
-                    child: OrganessoniumLogo(size: 32, color: foreground),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-}
-
 class _DriveSearchBar extends StatelessWidget {
   const _DriveSearchBar({
     required this.onMenu,
     required this.onSearch,
     required this.searchIntroAnimation,
     required this.searchRouteAnimation,
+    required this.landscape,
+    required this.folderProgress,
   });
 
   final VoidCallback onMenu;
   final VoidCallback onSearch;
   final Animation<double> searchIntroAnimation;
   final Animation<double> searchRouteAnimation;
+  final bool landscape;
+  final double folderProgress;
 
   @override
   Widget build(BuildContext context) {
@@ -2203,20 +2176,22 @@ class _DriveSearchBar extends StatelessWidget {
     final foreground = theme.colorScheme.onSurfaceVariant.withValues(
       alpha: 0.92,
     );
-    return LayoutBuilder(
-      builder: (context, constraints) => AnimatedBuilder(
-        animation: searchRouteAnimation,
-        builder: (context, child) {
-          final progress = searchRouteAnimation.value.clamp(0.0, 1.0);
-          final chromeOpacity = 1 - progress;
-          final searchLeft = 62 + ((8 - 62) * progress);
-          final searchRight = 60 + ((14 - 60) * progress);
-          return Stack(
-            clipBehavior: Clip.hardEdge,
-            children: [
+    final pillFraction = 1 - folderProgress;
+    final searchOpacity = 1 - Curves.easeOut.transform(folderProgress);
+    return AnimatedBuilder(
+      animation: searchRouteAnimation,
+      builder: (context, child) {
+        final progress = searchRouteAnimation.value.clamp(0.0, 1.0);
+        final chromeOpacity = (1 - progress) * searchOpacity;
+        final searchLeft = landscape ? 16.0 : 62 - 54 * progress;
+        final searchRight = landscape ? 64 - 48 * progress : 60 - 46 * progress;
+        return Stack(
+          clipBehavior: Clip.hardEdge,
+          children: [
+            if (!landscape)
               Positioned(
                 top: 12,
-                left: 8 - (56 * progress),
+                left: 8 - 56 * progress,
                 child: IgnorePointer(
                   ignoring: progress > 0,
                   child: Opacity(
@@ -2230,17 +2205,25 @@ class _DriveSearchBar extends StatelessWidget {
                   ),
                 ),
               ),
-              Positioned(
-                top: 12,
-                left: searchLeft,
-                right: searchRight,
-                height: 56,
-                child: Material(
-                  color: theme.colorScheme.surfaceContainerHigh,
-                  borderRadius: BorderRadius.circular(28),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: onSearch,
+            Positioned(
+              top: (landscape ? 11.0 : 12.0) * pillFraction,
+              bottom: (landscape ? 11.0 : 8.0) * pillFraction,
+              left: searchLeft * pillFraction,
+              right: searchRight * pillFraction,
+              child: Material(
+                color: Color.lerp(
+                  theme.colorScheme.surfaceContainerHigh,
+                  theme.scaffoldBackgroundColor,
+                  folderProgress,
+                ),
+                borderRadius: BorderRadius.circular(
+                  (landscape ? 24.0 : 28.0) * pillFraction,
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: onSearch,
+                  child: Opacity(
+                    opacity: searchOpacity,
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 18),
                       child: Row(
@@ -2260,23 +2243,23 @@ class _DriveSearchBar extends StatelessWidget {
                   ),
                 ),
               ),
-              Positioned(
-                top: 24,
-                right: 14 - (54 * progress),
-                child: IgnorePointer(
-                  ignoring: progress > 0,
-                  child: Opacity(
-                    opacity: chromeOpacity,
-                    child: OpeningLogoTarget(
-                      child: OrganessoniumLogo(size: 32, color: foreground),
-                    ),
+            ),
+            Positioned(
+              top: landscape ? 19 : 24,
+              right: landscape ? 16 - 48 * progress : 14 - 54 * progress,
+              child: IgnorePointer(
+                ignoring: progress > 0,
+                child: Opacity(
+                  opacity: chromeOpacity,
+                  child: OpeningLogoTarget(
+                    child: OrganessoniumLogo(size: 32, color: foreground),
                   ),
                 ),
               ),
-            ],
-          );
-        },
-      ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -2559,11 +2542,21 @@ class _FolderTopBarState extends State<_FolderTopBar> {
             },
           ),
           Expanded(
-            child: Text(
-              widget.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w500),
+            child: AnimatedSwitcher(
+              duration: AppMotion.duration(context, AppMotion.folderNavigation),
+              child: Align(
+                key: ValueKey(widget.currentPath),
+                alignment: AlignmentDirectional.centerStart,
+                child: Text(
+                  widget.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
             ),
           ),
           IconButton(

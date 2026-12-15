@@ -48,9 +48,13 @@
   "@madeBy": {
     "description": "Existing author credit shown in About. Preserve the branded English wording."
   },
-  "github": "GitHub",
+  "github": "GitHub profile",
   "@github": {
-    "description": "Text for github in app identity and the About and feedback screens."
+    "description": "Tooltip for the GitHub profile button in the About screen."
+  },
+  "githubProject": "Project on GitHub",
+  "@githubProject": {
+    "description": "Label for the source repository link in the About screen."
   },
   "couldNotOpenGithub": "Could not open GitHub.",
   "@couldNotOpenGithub": {
@@ -498,7 +502,7 @@
   "@details": {
     "description": "Text for details in file navigation, search and file creation."
   },
-  "downloadToDownloads": "Download to Downloads",
+  "downloadToDownloads": "Download",
   "@downloadToDownloads": {
     "description": "Text for download to downloads in file navigation, search and file creation."
   },

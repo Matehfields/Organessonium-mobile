@@ -57,6 +57,8 @@ flutter:
     - assets/images/logo.png
     - assets/images/organessonium_logo.png
     - assets/images/organessonium_logo_mark.png
+    - assets/images/github-mark.png
+    - assets/images/github-mark.LICENSE
     - assets/images/empty_files.png
     - assets/images/empty_folder.png
     - assets/images/empty_devices.png

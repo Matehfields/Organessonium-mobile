@@ -141,22 +141,14 @@ class _FilesHomeScreenState extends State<FilesHomeScreen>
         topContentInset: widget.topContentInset,
         topBarHiddenOffset: widget.topBarHiddenOffset,
         child: AnimatedSwitcher(
-          duration: AppMotion.duration(
+          duration: AppMotion.duration(context, AppMotion.folderNavigation),
+          reverseDuration: AppMotion.duration(
             context,
-            const Duration(milliseconds: 180),
+            const Duration(milliseconds: 80),
           ),
-          switchInCurve: Curves.easeOutCubic,
-          switchOutCurve: Curves.easeInCubic,
-          transitionBuilder: (child, animation) {
-            final offset = Tween<Offset>(
-              begin: const Offset(0.035, 0),
-              end: Offset.zero,
-            ).animate(animation);
-            return FadeTransition(
-              opacity: animation,
-              child: SlideTransition(position: offset, child: child),
-            );
-          },
+          switchInCurve: const Interval(1 / 3, 1, curve: Curves.easeOutCubic),
+          switchOutCurve: Curves.easeOutCubic,
+          transitionBuilder: _buildFolderTransition,
           child: PageStorage(
             key: ValueKey<String>(state.currentPath),
             bucket: _folderScrollPositions,
@@ -242,6 +234,26 @@ class _FilesHomeScreenState extends State<FilesHomeScreen>
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildFolderTransition(Widget child, Animation<double> animation) {
+    return AnimatedBuilder(
+      animation: animation,
+      child: FadeTransition(
+        opacity: animation,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.96, end: 1).animate(animation),
+          child: child,
+        ),
+      ),
+      builder: (context, child) {
+        final leaving = animation.status == AnimationStatus.reverse;
+        return IgnorePointer(
+          ignoring: leaving,
+          child: ExcludeSemantics(excluding: leaving, child: child),
+        );
+      },
     );
   }
 
