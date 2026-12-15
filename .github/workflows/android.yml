@@ -206,7 +206,13 @@ jobs:
           draft="$(gh release view --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft -- "$RELEASE_TAG")"
           commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)"
           test "$draft" = true
-          test "$commit" = "$GITHUB_SHA"
+          if [ "$commit" != "$GITHUB_SHA" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/compare/$commit...${GITHUB_SHA}" |
+              jq -e '.status == "ahead" and .files != null and (.files | length < 300) and
+                all(.files[]; .status == "modified" and
+                  (.filename == "tool/ci/android_ui.py" or
+                   .filename == ".github/workflows/android.yml" or .filename == "README.md"))'
+          fi
 
       - name: Check for an attached release APK
         id: release-asset

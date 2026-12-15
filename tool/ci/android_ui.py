@@ -204,9 +204,10 @@ class Android:
         self.press(self.editor(native=True))
         self.write(token)
         self.key("KEYCODE_BACK")
-        self.tap("Enter IDs manually")
-        for label, channel in channels.items():
-            self.fill_channel_id(label, channel)
+        if channels:
+            self.tap("Enter IDs manually")
+            for label, channel in channels.items():
+                self.fill_channel_id(label, channel)
         self.press(self.seek("Next"))
         self.label("Security")
         import_recovery(self, recovery, password)
@@ -216,7 +217,13 @@ class Android:
             nodes = self.nodes()
             if find(nodes, "Transfers") is not None:
                 return
-            notification = find(nodes, "Don’t allow", "Don't allow")
+            if find(nodes, "Invalid or expired token.") is not None:
+                raise CheckError("The Android setup rejected the bot token.")
+            if find(nodes, "No custom key is available.") is not None:
+                raise CheckError("The Android setup could not load the imported recovery key.")
+            if find(nodes, "I could not find the names, files, folders and serial channels.") is not None:
+                raise CheckError("Android setup could not discover the four Discord storage channels.")
+            notification = find(nodes, "Don\u2019t allow", "Don't allow")
             if notification is not None:
                 self.press(notification)
             time.sleep(0.4)
@@ -352,7 +359,9 @@ def discord_channels(token, guild_id):
         if len(matches) != 1 or not re.fullmatch(r"\d{17,22}", matches[0]):
             raise CheckError(f"The selected server needs one {name} channel of the expected type.")
         selected[label] = matches[0]
-    return selected
+    # The preflight above verifies the exact channels before Android discovers
+    # them in a single server. Multiple servers still require explicit IDs.
+    return selected if len(guilds) > 1 else None
 
 
 def file_card(device, name):
