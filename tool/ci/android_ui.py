@@ -260,12 +260,19 @@ def smoke(device, apk):
 
 
 def pick_downloads_file(device, name):
-    item = find(device.nodes(), name)
-    if item is None:
-        device.tap("Show roots", "Show navigation drawer")
-        device.tap("Downloads")
-        item = device.label(name)
-    device.press(item)
+    def find_file(nodes):
+        item = find(nodes, name)
+        if item is not None:
+            return item
+
+        location = find(nodes, "Downloads", "Download")
+        if location is None:
+            location = find(nodes, "Show roots", "Show navigation drawer")
+        if location is not None:
+            device.press(location)
+        return None
+
+    device.press(device.wait(find_file, "the recovery file in Android Downloads"))
 
 
 def import_recovery(device, recovery, password):
