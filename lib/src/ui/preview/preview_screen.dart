@@ -1051,7 +1051,7 @@ class _PreviewScreenState extends State<PreviewScreen>
         await _landing
             .animateTo(
               1,
-              duration: Duration(milliseconds: reducedMotion ? 100 : 320),
+              duration: Duration(milliseconds: reducedMotion ? 100 : 270),
               curve: reducedMotion
                   ? Curves.easeOutCubic
                   : Curves.easeInOutCubic,
