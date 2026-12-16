@@ -47,12 +47,14 @@ class PreviewScreen extends StatefulWidget {
     required this.file,
     this.files = const [],
     this.readOnly = false,
+    this.openingAnimation,
     super.key,
   });
 
   final OrganessoniumFile file;
   final List<OrganessoniumFile> files;
   final bool readOnly;
+  final Animation<double>? openingAnimation;
 
   @override
   State<PreviewScreen> createState() => _PreviewScreenState();
@@ -70,6 +72,7 @@ Route<void> previewRoute({
       file: file,
       files: files,
       readOnly: readOnly || file.isHistoricalVersion,
+      openingAnimation: animation,
     ),
     transitionsBuilder: (context, animation, secondaryAnimation, child) {
       if (AppMotion.reduced(context)) {
@@ -109,7 +112,6 @@ class _PreviewScreenState extends State<PreviewScreen> {
   late final PageController _controller;
   final _previewService = PreviewService();
   final _imageViews = <String, _ImagePreviewState>{};
-  double _dismissDragDistance = 0;
   final Set<String> _metadataHydrationInFlight = <String>{};
   final Set<String> _metadataSizeResolved = <String>{};
   final _thumbnailLoads =
@@ -118,6 +120,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
   late int _index;
   bool _pageScrollLocked = false;
   bool _controlsVisible = true;
+  late bool _toolbarEntered;
 
   @override
   void initState() {
@@ -128,18 +131,35 @@ class _PreviewScreenState extends State<PreviewScreen> {
       _index = 0;
     }
     _controller = PageController(initialPage: _index);
+    final opening = widget.openingAnimation;
+    _toolbarEntered = opening == null;
+    opening?.addStatusListener(_onOpeningStatus);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (widget.openingAnimation?.isCompleted == true &&
+        ModalRoute.of(context)?.offstage != true) {
+      _toolbarEntered = true;
+    }
     unawaited(_applySystemUi());
     _scheduleMetadataHydration(_index);
     _updateThumbnailWindow();
   }
 
+  void _onOpeningStatus(AnimationStatus status) {
+    // Flutter marks an offstage route complete while preparing Hero transitions.
+    if (status == AnimationStatus.completed &&
+        !_toolbarEntered &&
+        ModalRoute.of(context)?.offstage != true) {
+      setState(() => _toolbarEntered = true);
+    }
+  }
+
   @override
   void dispose() {
+    widget.openingAnimation?.removeStatusListener(_onOpeningStatus);
     for (final request in _thumbnailLoads.values) {
       request.handle.cancel();
     }
@@ -152,7 +172,6 @@ class _PreviewScreenState extends State<PreviewScreen> {
   @override
   Widget build(BuildContext context) {
     final current = _files[_index];
-    final canDismiss = Navigator.canPop(context);
     return Listener(
       behavior: HitTestBehavior.opaque,
       onPointerSignal: _handleWheel,
@@ -161,44 +180,41 @@ class _PreviewScreenState extends State<PreviewScreen> {
         body: Stack(
           fit: StackFit.expand,
           children: [
-            _dismissGesture(
-              enabled: canDismiss && !_pageScrollLocked,
-              child: PageView.builder(
-                controller: _controller,
-                physics: _pageScrollLocked
-                    ? const NeverScrollableScrollPhysics()
-                    : null,
-                itemCount: _files.length,
-                onPageChanged: (value) {
-                  setState(() {
-                    _index = value;
-                    _pageScrollLocked = false;
-                  });
-                  _scheduleMetadataHydration(value);
-                  _updateThumbnailWindow();
-                  if (!_controlsVisible) unawaited(_applySystemUi());
-                },
-                itemBuilder: (context, index) => _SinglePreviewPage(
-                  key: ValueKey(_files[index].id),
-                  file: _files[index],
-                  thumbnailProvider: _preparedThumbnails[_files[index].id],
-                  active: index == _index,
-                  showControls: _controlsVisible && index == _index,
-                  onVideoControlsVisibilityChanged: _setControlsVisible,
-                  sizeLoading:
-                      _files[index].sizeBytes <= 0 &&
-                      _metadataHydrationInFlight.contains(_files[index].id),
-                  sizeKnown:
-                      _files[index].sizeBytes > 0 ||
-                      _files[index].hasPayloadChunks ||
-                      _files[index].isHistoricalVersion ||
-                      _metadataSizeResolved.contains(_files[index].id),
-                  onToggleControls: _toggleControls,
-                  onPageScrollLockChanged: _setPageScrollLocked,
-                ),
+            PageView.builder(
+              controller: _controller,
+              physics: _pageScrollLocked
+                  ? const NeverScrollableScrollPhysics()
+                  : null,
+              itemCount: _files.length,
+              onPageChanged: (value) {
+                setState(() {
+                  _index = value;
+                  _pageScrollLocked = false;
+                });
+                _scheduleMetadataHydration(value);
+                _updateThumbnailWindow();
+                if (!_controlsVisible) unawaited(_applySystemUi());
+              },
+              itemBuilder: (context, index) => _SinglePreviewPage(
+                key: ValueKey(_files[index].id),
+                file: _files[index],
+                thumbnailProvider: _preparedThumbnails[_files[index].id],
+                active: index == _index,
+                showControls: _controlsVisible && index == _index,
+                onVideoControlsVisibilityChanged: _setControlsVisible,
+                sizeLoading:
+                    _files[index].sizeBytes <= 0 &&
+                    _metadataHydrationInFlight.contains(_files[index].id),
+                sizeKnown:
+                    _files[index].sizeBytes > 0 ||
+                    _files[index].hasPayloadChunks ||
+                    _files[index].isHistoricalVersion ||
+                    _metadataSizeResolved.contains(_files[index].id),
+                onToggleControls: _toggleControls,
+                onPageScrollLockChanged: _setPageScrollLocked,
               ),
             ),
-            _buildToolbar(current, canDismiss),
+            _buildToolbar(current),
           ],
         ),
       ),
@@ -206,129 +222,110 @@ class _PreviewScreenState extends State<PreviewScreen> {
   }
 
   void _handleWheel(PointerSignalEvent event) {
-    if (_dismissDragDistance == 0 &&
-        ModalRoute.of(context)?.isCurrent != false) {
+    if (ModalRoute.of(context)?.isCurrent != false) {
       _imageViews[_files[_index].id]?._handleWheel(event);
     }
   }
 
-  Widget _buildToolbar(OrganessoniumFile current, bool canDismiss) {
+  Widget _buildToolbar(OrganessoniumFile current) {
     final theme = Theme.of(context);
     final strings = AppStrings.of(context);
     final padding = MediaQuery.paddingOf(context);
     final hasActions = !widget.readOnly && !current.isHistoricalVersion;
+    final entered = _toolbarEntered || AppMotion.reduced(context);
+    final interactive = _controlsVisible && entered;
+    final duration = AppMotion.duration(
+      context,
+      const Duration(milliseconds: 150),
+    );
 
     return Positioned(
       left: 0,
       right: 0,
       top: 0,
       child: IgnorePointer(
-        ignoring: !_controlsVisible,
+        ignoring: !interactive,
         child: ExcludeSemantics(
-          excluding: !_controlsVisible,
+          excluding: !interactive,
           child: AnimatedOpacity(
-            duration: AppMotion.duration(
-              context,
-              const Duration(milliseconds: 150),
-            ),
+            duration: duration,
             opacity: _controlsVisible ? 1 : 0,
-            child: _dismissGesture(
-              enabled: canDismiss,
-              child: Material(
-                color: theme.colorScheme.surface,
-                child: Padding(
-                  padding: EdgeInsets.only(
-                    left: padding.left,
-                    right: padding.right,
-                    top: padding.top,
-                  ),
-                  child: SizedBox(
-                    height: kToolbarHeight,
-                    child: Row(
-                      children: [
-                        IconButton(
-                          tooltip: MaterialLocalizations.of(
-                            context,
-                          ).backButtonTooltip,
-                          onPressed: _requestDismiss,
-                          icon: const Icon(Icons.arrow_back),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ColoredBox(
+                  color: theme.colorScheme.surface,
+                  child: SizedBox(height: padding.top),
+                ),
+                ClipRect(
+                  child: AnimatedSlide(
+                    duration: duration,
+                    curve: Curves.easeOutCubic,
+                    offset: entered ? Offset.zero : const Offset(0, -1),
+                    child: Material(
+                      color: theme.colorScheme.surface,
+                      child: Padding(
+                        padding: EdgeInsets.only(
+                          left: padding.left,
+                          right: padding.right,
                         ),
-                        Expanded(
-                          child: Text(
-                            current.name,
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              color: theme.colorScheme.onSurface,
-                              fontWeight: FontWeight.w700,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                        child: SizedBox(
+                          height: kToolbarHeight,
+                          child: Row(
+                            children: [
+                              IconButton(
+                                tooltip: MaterialLocalizations.of(
+                                  context,
+                                ).backButtonTooltip,
+                                onPressed: _requestDismiss,
+                                icon: const Icon(Icons.arrow_back),
+                              ),
+                              Expanded(
+                                child: Text(
+                                  current.name,
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    color: theme.colorScheme.onSurface,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              if (hasActions) ...[
+                                IconButton(
+                                  tooltip: current.favorite
+                                      ? strings.removeFromFavorites
+                                      : strings.addToFavorites,
+                                  onPressed: () => _toggleFavorite(current),
+                                  icon: Icon(
+                                    current.favorite
+                                        ? Icons.star_rounded
+                                        : Icons.star_border,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: strings.moreOptions,
+                                  onPressed: () => showFileActionSheet(
+                                    context,
+                                    current,
+                                    includePreview: false,
+                                  ),
+                                  icon: const Icon(Symbols.more_vert_rounded),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
-                        if (hasActions) ...[
-                          IconButton(
-                            tooltip: current.favorite
-                                ? strings.removeFromFavorites
-                                : strings.addToFavorites,
-                            onPressed: () => _toggleFavorite(current),
-                            icon: Icon(
-                              current.favorite
-                                  ? Icons.star_rounded
-                                  : Icons.star_border,
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: strings.moreOptions,
-                            onPressed: () => showFileActionSheet(
-                              context,
-                              current,
-                              includePreview: false,
-                            ),
-                            icon: const Icon(Symbols.more_vert_rounded),
-                          ),
-                        ],
-                      ],
+                      ),
                     ),
                   ),
                 ),
-              ),
+              ],
             ),
           ),
         ),
       ),
-    );
-  }
-
-  Widget _dismissGesture({required bool enabled, required Widget child}) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      supportedDevices: const {
-        ui.PointerDeviceKind.touch,
-        ui.PointerDeviceKind.stylus,
-        ui.PointerDeviceKind.invertedStylus,
-      },
-      onVerticalDragStart: enabled ? (_) => _dismissDragDistance = 0 : null,
-      onVerticalDragUpdate: enabled
-          ? (details) {
-              _dismissDragDistance = math.max(
-                0,
-                _dismissDragDistance + (details.primaryDelta ?? 0),
-              );
-            }
-          : null,
-      onVerticalDragEnd: enabled
-          ? (details) {
-              final threshold = (MediaQuery.sizeOf(context).height * 0.18)
-                  .clamp(80.0, 160.0);
-              if (_dismissDragDistance >= threshold ||
-                  (_dismissDragDistance >= 32 &&
-                      (details.primaryVelocity ?? 0) > 850)) {
-                _requestDismiss();
-              }
-              _dismissDragDistance = 0;
-            }
-          : null,
-      onVerticalDragCancel: enabled ? () => _dismissDragDistance = 0 : null,
-      child: child,
     );
   }
 
@@ -614,7 +611,6 @@ class _PreviewScreenState extends State<PreviewScreen> {
     if (!mounted || _pageScrollLocked == locked) {
       return;
     }
-    if (locked) _dismissDragDistance = 0;
     setState(() => _pageScrollLocked = locked);
   }
 }

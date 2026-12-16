@@ -40,7 +40,7 @@ class _LocalPreviewState extends AppState {
 }
 
 void main() {
-  testWidgets('image zoom and dismiss gestures preserve the source list', (
+  testWidgets('image zoom and vertical swipes keep the preview open', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(360, 640));
@@ -249,11 +249,18 @@ void main() {
     await longPull.moveBy(const Offset(0, 244));
     await tester.pump();
     await longPull.up();
-    await expectSlideOut();
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(page), center);
+
+    await tester.dragFrom(tester.getCenter(toolbar), const Offset(0, 250));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(page), center);
 
     for (final systemBack in [false, true]) {
-      await openImage();
-      await tester.pumpAndSettle();
+      if (systemBack) {
+        await openImage();
+        await tester.pumpAndSettle();
+      }
       if (systemBack) {
         await tester.binding.handlePopRoute();
       } else {
@@ -273,6 +280,9 @@ void main() {
     await quickPull.moveBy(const Offset(0, 30));
     await quickPull.moveBy(const Offset(0, 210));
     await quickPull.up();
+    await tester.pumpAndSettle();
+    expect(find.byType(PreviewScreen), findsOneWidget);
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.byType(PreviewScreen), findsNothing);
     expect(tester.getRect(card), sourceRect);
@@ -331,7 +341,9 @@ void main() {
         const Offset(0, 220),
         const Duration(milliseconds: 100),
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(page), center);
+      await tester.binding.handlePopRoute();
       await tester.pump();
       await tester.pump(Duration(milliseconds: reduced ? 45 : 180));
       if (reduced) {

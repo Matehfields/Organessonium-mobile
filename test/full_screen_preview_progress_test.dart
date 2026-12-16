@@ -220,6 +220,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 90));
       final preview = find.byType(PreviewScreen);
       expect(tester.getTopLeft(preview).dx, isPositive);
+      final back = find.byIcon(Icons.arrow_back);
+      expect(tester.getBottomRight(back).dy, lessThanOrEqualTo(0));
       expect(
         tester.getRect(preview).height,
         tester.view.physicalSize.height / tester.view.devicePixelRatio,
@@ -232,7 +234,15 @@ void main() {
       expect(state.requestedOriginal, isTrue);
       expect(state.reportProgress, isNull);
 
+      await tester.pump(const Duration(milliseconds: 370));
+      await tester.pump();
+      expect(tester.getTopLeft(preview).dx, closeTo(0, 0.01));
+      final startY = tester.getTopLeft(back).dy;
+      expect(startY, isNegative);
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(tester.getTopLeft(back).dy, greaterThan(startY));
       await tester.pumpAndSettle();
+      expect(tester.getTopLeft(back).dy, isPositive);
       expect(
         tester.widget<RawImage>(previewPhoto).image!.isCloneOf(thumb),
         isTrue,
