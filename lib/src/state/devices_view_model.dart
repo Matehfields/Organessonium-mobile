@@ -21,6 +21,7 @@ class DevicesViewModel extends ChangeNotifier {
   Future<void> Function()? _retryOperation;
   bool _disposed = false;
   int _navigationRequest = 0;
+  OrganessoniumFile? _openingFolder;
 
   DevicesViewStatus get status => _status;
   Object? get error => _error;
@@ -30,6 +31,10 @@ class DevicesViewModel extends ChangeNotifier {
       atRoot ? const [] : _pages.last.contents.entries;
   OrganessoniumFile? get currentFolder =>
       atRoot ? null : _pages.last.contents.parent;
+
+  /// The requested folder remains visible in the header while its serial loads.
+  OrganessoniumFile? get displayedFolder => _openingFolder ?? currentFolder;
+
   String get currentParentId =>
       currentFolder?.id ?? organessoniumSynchronizedRootFolderId;
 
@@ -41,6 +46,7 @@ class DevicesViewModel extends ChangeNotifier {
   }
 
   Future<void> loadDevices({bool refresh = false}) async {
+    _openingFolder = null;
     final request = _setLoading();
     try {
       final devices = refresh
@@ -70,6 +76,10 @@ class DevicesViewModel extends ChangeNotifier {
   }
 
   Future<void> reloadCurrent({bool refresh = true}) async {
+    if (_openingFolder case final folder?) {
+      await _openFolder(folder, refresh: refresh);
+      return;
+    }
     if (atRoot) {
       await loadDevices(refresh: refresh);
       return;
@@ -102,7 +112,8 @@ class DevicesViewModel extends ChangeNotifier {
   void goBack() {
     _navigationRequest++;
     _retryOperation = null;
-    if (_status == DevicesViewStatus.error) {
+    if (_openingFolder != null || _status == DevicesViewStatus.error) {
+      _openingFolder = null;
       _error = null;
       _status = atRoot
           ? (_devices.isEmpty
@@ -120,11 +131,18 @@ class DevicesViewModel extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> _openFolder(OrganessoniumFile folder) async {
+  Future<void> _openFolder(
+    OrganessoniumFile folder, {
+    bool refresh = false,
+  }) async {
+    _openingFolder = folder;
     final request = _setLoading();
     try {
-      final contents = await _repository.loadContents(folder);
+      final contents = refresh
+          ? await _repository.refreshContents(folder)
+          : await _repository.loadContents(folder);
       if (!_isCurrent(request)) return;
+      _openingFolder = null;
       _pages.add(_DevicePage(contents));
       _error = null;
       _retryOperation = null;
@@ -132,7 +150,7 @@ class DevicesViewModel extends ChangeNotifier {
       _notify();
     } catch (error, stackTrace) {
       if (!_isCurrent(request)) return;
-      _setError(error, stackTrace, () => _openFolder(folder));
+      _setError(error, stackTrace, () => _openFolder(folder, refresh: refresh));
     }
   }
 

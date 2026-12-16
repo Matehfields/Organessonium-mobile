@@ -16,6 +16,7 @@ import '../../models/organessonium_file.dart';
 import '../../services/debug_log_service.dart';
 import '../../services/picked_file_stager.dart';
 import '../../services/preview_diagnostics.dart';
+import '../../services/synchronized_device_catalog.dart';
 import '../../state/app_state.dart' show AppState, UploadDuplicateAction;
 import '../../utils/app_motion.dart';
 import '../../utils/file_formatters.dart';
@@ -34,6 +35,7 @@ import '../transfers/transfers_screen.dart';
 import '../trash/trash_screen.dart';
 import '../widgets/drive_panel_clip.dart';
 import '../widgets/file_action_sheet.dart';
+import '../widgets/folder_listing_switcher.dart';
 import '../widgets/opening_logo_target.dart';
 import '../widgets/organessonium_logo.dart';
 import 'top_bar_scroll_policy.dart';
@@ -51,15 +53,20 @@ class _OrganessoniumShellState extends State<OrganessoniumShell>
   late final PageController _pageController;
   late final AnimationController _searchIntroController;
   late final AnimationController _searchRouteController;
+  late final AnimationController _favoriteFolderMotion;
+  late final Animation<double> _favoriteHandoffVisibility;
   final _devicesScreenKey = GlobalKey<DevicesScreenState>();
   final _favoritesScreenKey = GlobalKey<FavoritesScreenState>();
   late final FileSelectionController _selectionController;
   late final _devicesPage = DevicesScreen(
     key: _devicesScreenKey,
     selectionController: _selectionController,
+    onFolderChanged: _handleDeviceFolderChanged,
   );
   late final _favoritesPage = _buildFavoritesPage(isActive: false);
   late final _activeFavoritesPage = _buildFavoritesPage(isActive: true);
+  OrganessoniumFile? _deviceFolder;
+  OrganessoniumFile? _openingFavorite;
   int _index = 0;
   bool _showFab = true;
   bool _searchIntroStarted = false;
@@ -86,6 +93,12 @@ class _OrganessoniumShellState extends State<OrganessoniumShell>
       duration: const Duration(milliseconds: 280),
       reverseDuration: const Duration(milliseconds: 220),
     );
+    _favoriteFolderMotion = AnimationController(
+      vsync: this,
+      duration: AppMotion.folderNavigation,
+    )..addListener(_advanceFavoriteFolder);
+    _favoriteHandoffVisibility = FolderListingSwitcher.handoffVisibility
+        .animate(_favoriteFolderMotion);
     _selectionController = FileSelectionController()
       ..addListener(_handleSelectionChanged);
     PickedFileStager.onSharedFiles(_receiveSharedFiles);
@@ -222,6 +235,7 @@ class _OrganessoniumShellState extends State<OrganessoniumShell>
     _topBarHiddenOffset.dispose();
     _searchIntroController.dispose();
     _searchRouteController.dispose();
+    _favoriteFolderMotion.dispose();
     _pageController.dispose();
     super.dispose();
   }
@@ -296,6 +310,11 @@ class _OrganessoniumShellState extends State<OrganessoniumShell>
       pageController: _pageController,
       searchIntroAnimation: _searchIntroController,
       searchRouteAnimation: _searchRouteController,
+      favoriteHandoffVisibility: _favoriteHandoffVisibility,
+      animateFileFolders:
+          _favoriteFolderMotion.isDismissed ||
+          _favoriteFolderMotion.isCompleted,
+      folderHeader: _folderHeader(state),
       devicesPage: _devicesPage,
       favoritesPage: _index == 2 ? _activeFavoritesPage : _favoritesPage,
       selectionController: _selectionController,
@@ -325,19 +344,9 @@ class _OrganessoniumShellState extends State<OrganessoniumShell>
       onMoveSelected: () => _moveSelected(context, state, selectedItems),
       onSelectionAction: (action) =>
           _handleSelectionAction(context, state, selectedItems, action),
-      onBackFromFolder: () {
-        _goToPage(0);
-        state.navigateTo(PathRules.parentOf(state.currentPath));
-      },
       onMoveToParent: (files) => _moveDraggedToParent(context, state, files),
       onSearch: () => _openSearch(context, state),
       onMenu: () => _scaffoldKey.currentState?.openDrawer(),
-      onFolderMenu: () {
-        final folder = state.currentFolder;
-        if (folder != null) {
-          showFileActionSheet(context, folder, includePreview: false);
-        }
-      },
     );
 
     return PopScope(
@@ -354,12 +363,14 @@ class _OrganessoniumShellState extends State<OrganessoniumShell>
           _selectionController.clear();
           return;
         }
-        if (state.demoMode) {
-          state.exitDemoMode();
-
+        if (_openingFavorite != null) {
+          _cancelFavoriteFolderMotion();
           return;
         }
-
+        if (state.demoMode) {
+          state.exitDemoMode();
+          return;
+        }
         if (_index == 1 &&
             (_devicesScreenKey.currentState?.navigateUp() ?? false)) {
           return;
@@ -370,7 +381,7 @@ class _OrganessoniumShellState extends State<OrganessoniumShell>
           return;
         }
         if (state.currentPath != '/') {
-          state.navigateTo(PathRules.parentOf(state.currentPath));
+          _backFromFilesFolder(state);
         }
       },
       child: Scaffold(
@@ -531,11 +542,96 @@ class _OrganessoniumShellState extends State<OrganessoniumShell>
         isActive: isActive,
         contentTopPadding: 12,
         selectionController: _selectionController,
-        onOpenFolder: (folder) {
-          AppScope.read(context).openFolder(folder);
-          _goToPage(0);
-        },
+        onOpenFolder: _openFavoriteFolder,
       );
+
+  _FolderHeader? _folderHeader(AppState state) {
+    final device = _deviceFolder;
+    final favorite = _openingFavorite;
+    return switch (_index) {
+      0 when state.currentPath != '/' => (
+        page: 0,
+        id: state.currentPath,
+        title: PathRules.breadcrumbs(state.currentPath).last,
+        onBack: () => _backFromFilesFolder(state),
+        onMenu: () {
+          final folder = state.currentFolder;
+          if (folder != null) {
+            showFileActionSheet(context, folder, includePreview: false);
+          }
+        },
+      ),
+      1 when device != null => (
+        page: 1,
+        id: device.id,
+        title: device.name,
+        onBack: () => _devicesScreenKey.currentState?.navigateUp(),
+        onMenu: device.id == SynchronizedDeviceCatalog.legacyPhoneDeviceId
+            ? null
+            : () => showFileActionSheet(context, device, includePreview: false),
+      ),
+      2 when favorite != null => (
+        page: 2,
+        id: PathRules.childPath(
+          parentPath: favorite.path,
+          childName: favorite.name,
+        ),
+        title: favorite.name,
+        onBack: _cancelFavoriteFolderMotion,
+        onMenu: null,
+      ),
+      _ => null,
+    };
+  }
+
+  void _backFromFilesFolder(AppState state) {
+    _cancelFavoriteFolderMotion();
+    state.navigateTo(PathRules.parentOf(state.currentPath));
+  }
+
+  void _handleDeviceFolderChanged(OrganessoniumFile? folder) {
+    if (identical(_deviceFolder, folder)) return;
+    if (_index == 1) {
+      setState(() => _deviceFolder = folder);
+    } else {
+      _deviceFolder = folder;
+    }
+  }
+
+  void _openFavoriteFolder(OrganessoniumFile folder) {
+    if (_openingFavorite != null) return;
+    if (AppMotion.reduced(context)) {
+      _showFavoriteFolder(folder);
+    } else {
+      setState(() => _openingFavorite = folder);
+      _favoriteFolderMotion.forward(from: 0);
+    }
+  }
+
+  void _advanceFavoriteFolder() {
+    final folder = _openingFavorite;
+    if (folder != null &&
+        _favoriteFolderMotion.value >= FolderListingSwitcher.handoffPoint) {
+      _showFavoriteFolder(folder);
+    }
+  }
+
+  void _showFavoriteFolder(OrganessoniumFile folder) {
+    _selectionController.clear();
+    setState(() {
+      _openingFavorite = null;
+      _index = 0;
+      _showFab = true;
+    });
+    _topBarHiddenOffset.value = 0;
+    AppScope.read(context).openFolder(folder);
+    if (_pageController.hasClients) _pageController.jumpToPage(0);
+  }
+
+  void _cancelFavoriteFolderMotion() {
+    if (_openingFavorite != null) setState(() => _openingFavorite = null);
+    if (_favoriteFolderMotion.isAnimating) _favoriteFolderMotion.reset();
+  }
 
   void _handleDirectUserScroll(double delta, double topBarExtent) {
     if (_index != 0 || _selectionController.active || delta == 0) {
@@ -587,6 +683,7 @@ class _OrganessoniumShellState extends State<OrganessoniumShell>
   }
 
   void _goToPage(int value) {
+    _cancelFavoriteFolderMotion();
     if (value != _index) {
       _selectionController.clear();
     }
@@ -627,6 +724,7 @@ class _OrganessoniumShellState extends State<OrganessoniumShell>
       return;
     }
     if (value != _index) {
+      _cancelFavoriteFolderMotion();
       _selectionController.clear();
     }
     final showFab = value == 0 && !_selectionController.active;
@@ -1337,6 +1435,9 @@ class _ShellContent extends StatelessWidget {
     required this.pageController,
     required this.searchIntroAnimation,
     required this.searchRouteAnimation,
+    required this.favoriteHandoffVisibility,
+    required this.animateFileFolders,
+    required this.folderHeader,
     required this.devicesPage,
     required this.favoritesPage,
     required this.selectionController,
@@ -1353,16 +1454,17 @@ class _ShellContent extends StatelessWidget {
     required this.onSelectAll,
     required this.onMoveSelected,
     required this.onSelectionAction,
-    required this.onBackFromFolder,
     required this.onMoveToParent,
     required this.onSearch,
     required this.onMenu,
-    required this.onFolderMenu,
   });
 
   final PageController pageController;
   final Animation<double> searchIntroAnimation;
   final Animation<double> searchRouteAnimation;
+  final Animation<double> favoriteHandoffVisibility;
+  final bool animateFileFolders;
+  final _FolderHeader? folderHeader;
   final Widget devicesPage;
   final Widget favoritesPage;
   final FileSelectionController selectionController;
@@ -1379,16 +1481,13 @@ class _ShellContent extends StatelessWidget {
   final VoidCallback onSelectAll;
   final VoidCallback onMoveSelected;
   final ValueChanged<_SelectionAction> onSelectionAction;
-  final VoidCallback onBackFromFolder;
   final ValueChanged<List<OrganessoniumFile>> onMoveToParent;
   final VoidCallback onSearch;
   final VoidCallback onMenu;
-  final VoidCallback onFolderMenu;
 
   @override
   Widget build(BuildContext context) {
     final state = AppScope.read(context);
-    final strings = AppStrings.of(context);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final selectionTabActive = index <= 2;
@@ -1407,11 +1506,9 @@ class _ShellContent extends StatelessWidget {
             onAction: onSelectionAction,
           )
         : _FolderNavigationHeader(
-            path: state.currentPath,
+            folder: folderHeader,
             pageController: pageController,
-            duration: index == 0
-                ? AppMotion.duration(context, AppMotion.folderNavigation)
-                : Duration.zero,
+            duration: AppMotion.duration(context, AppMotion.folderNavigation),
             searchBar: (progress) => _DriveSearchBar(
               onMenu: onMenu,
               onSearch: onSearch,
@@ -1420,13 +1517,13 @@ class _ShellContent extends StatelessWidget {
               landscape: landscape,
               folderProgress: progress,
             ),
-            folderBar: (path) => _FolderTopBar(
-              title: _folderTitle(path, strings),
-              currentPath: path,
-              onBack: onBackFromFolder,
-              onMoveToParent: onMoveToParent,
+            folderBar: (folder) => _FolderTopBar(
+              title: folder.title,
+              folderKey: folder.id,
+              onBack: folder.onBack,
+              onMoveToParent: folder.page == 0 ? onMoveToParent : null,
               onSearch: onSearch,
-              onMenu: onFolderMenu,
+              onMenu: folder.onMenu,
             ),
           );
 
@@ -1448,71 +1545,75 @@ class _ShellContent extends StatelessWidget {
     return Stack(
       clipBehavior: Clip.hardEdge,
       children: [
-        ScrollConfiguration(
-          behavior: scrollBehavior.copyWith(
-            dragDevices: {
-              ...scrollBehavior.dragDevices,
-              PointerDeviceKind.mouse,
-            },
-          ),
-          child: PageView(
-            controller: pageController,
-            allowImplicitScrolling: warmAdjacentPages,
-            // One pixel lays out each neighbor at rest. It avoids bringing
-            // a third page into layout halfway through a drag.
-            scrollCacheExtent: ScrollCacheExtent.pixels(
-              warmAdjacentPages ? 1 : 0,
+        FolderListingSwitcher.fadeAndScale(
+          ScrollConfiguration(
+            behavior: scrollBehavior.copyWith(
+              dragDevices: {
+                ...scrollBehavior.dragDevices,
+                PointerDeviceKind.mouse,
+              },
             ),
-            physics: selectionTabActive && selectionController.active
-                ? const NeverScrollableScrollPhysics()
-                : null,
-            scrollBehavior: _PageViewScrollBehavior(
-              margin: DrivePanelClip.marginFor(landscape: landscape),
-              radius: DrivePanelClip.radiusFor(
-                wide:
-                    landscape ||
-                    (index == 0 && MediaQuery.sizeOf(context).width >= 700),
+            child: PageView(
+              controller: pageController,
+              allowImplicitScrolling: warmAdjacentPages,
+              // One pixel lays out each neighbor at rest. It avoids bringing
+              // a third page into layout halfway through a drag.
+              scrollCacheExtent: ScrollCacheExtent.pixels(
+                warmAdjacentPages ? 1 : 0,
               ),
-              topInset: topBarExtent,
-              hiddenOffset: topBarHiddenOffset,
+              physics: selectionTabActive && selectionController.active
+                  ? const NeverScrollableScrollPhysics()
+                  : null,
+              scrollBehavior: _PageViewScrollBehavior(
+                margin: DrivePanelClip.marginFor(landscape: landscape),
+                radius: DrivePanelClip.radiusFor(
+                  wide:
+                      landscape ||
+                      (index == 0 && MediaQuery.sizeOf(context).width >= 700),
+                ),
+                topInset: topBarExtent,
+                hiddenOffset: topBarHiddenOffset,
+              ),
+              onPageChanged: onPageChanged,
+              children: [
+                FilesHomeScreen(
+                  isActive: index == 0,
+                  animateFolderChanges: animateFileFolders,
+                  selectionController: selectionController,
+                  topContentInset: topBarExtent,
+                  topBarHiddenOffset: topBarHiddenOffset,
+                  onDirectUserScroll: onDirectUserScroll,
+                  onEnsureTopBarVisible: onEnsureTopBarVisible,
+                ),
+                _SecondaryContentPanel(
+                  topInset: topBarExtent,
+                  landscape: landscape,
+                  topBarHiddenOffset: topBarHiddenOffset,
+                  onDirectUserScroll: onDirectUserScroll,
+                  onEnsureTopBarVisible: onEnsureTopBarVisible,
+                  child: devicesPage,
+                ),
+                _SecondaryContentPanel(
+                  topInset: topBarExtent,
+                  landscape: landscape,
+                  topBarHiddenOffset: topBarHiddenOffset,
+                  onDirectUserScroll: onDirectUserScroll,
+                  onEnsureTopBarVisible: onEnsureTopBarVisible,
+                  contentTopPadding: 0,
+                  child: favoritesPage,
+                ),
+                _SecondaryContentPanel(
+                  topInset: topBarExtent,
+                  landscape: landscape,
+                  topBarHiddenOffset: topBarHiddenOffset,
+                  onDirectUserScroll: onDirectUserScroll,
+                  onEnsureTopBarVisible: onEnsureTopBarVisible,
+                  child: const TransfersScreen(),
+                ),
+              ],
             ),
-            onPageChanged: onPageChanged,
-            children: [
-              FilesHomeScreen(
-                isActive: index == 0,
-                selectionController: selectionController,
-                topContentInset: topBarExtent,
-                topBarHiddenOffset: topBarHiddenOffset,
-                onDirectUserScroll: onDirectUserScroll,
-                onEnsureTopBarVisible: onEnsureTopBarVisible,
-              ),
-              _SecondaryContentPanel(
-                topInset: topBarExtent,
-                landscape: landscape,
-                topBarHiddenOffset: topBarHiddenOffset,
-                onDirectUserScroll: onDirectUserScroll,
-                onEnsureTopBarVisible: onEnsureTopBarVisible,
-                child: devicesPage,
-              ),
-              _SecondaryContentPanel(
-                topInset: topBarExtent,
-                landscape: landscape,
-                topBarHiddenOffset: topBarHiddenOffset,
-                onDirectUserScroll: onDirectUserScroll,
-                onEnsureTopBarVisible: onEnsureTopBarVisible,
-                contentTopPadding: 0,
-                child: favoritesPage,
-              ),
-              _SecondaryContentPanel(
-                topInset: topBarExtent,
-                landscape: landscape,
-                topBarHiddenOffset: topBarHiddenOffset,
-                onDirectUserScroll: onDirectUserScroll,
-                onEnsureTopBarVisible: onEnsureTopBarVisible,
-                child: const TransfersScreen(),
-              ),
-            ],
           ),
+          favoriteHandoffVisibility,
         ),
         Positioned(
           top: 0,
@@ -1533,11 +1634,6 @@ class _ShellContent extends StatelessWidget {
         ),
       ],
     );
-  }
-
-  String _folderTitle(String path, AppLocalizations strings) {
-    final parts = PathRules.breadcrumbs(path);
-    return parts.isEmpty ? strings.files : parts.last;
   }
 }
 
@@ -1653,20 +1749,28 @@ class _TabOverscrollFeedbackState extends State<_TabOverscrollFeedback> {
   }
 }
 
+typedef _FolderHeader = ({
+  int page,
+  String id,
+  String title,
+  VoidCallback onBack,
+  VoidCallback? onMenu,
+});
+
 class _FolderNavigationHeader extends StatefulWidget {
   const _FolderNavigationHeader({
-    required this.path,
+    required this.folder,
     required this.pageController,
     required this.duration,
     required this.searchBar,
     required this.folderBar,
   });
 
-  final String path;
+  final _FolderHeader? folder;
   final PageController pageController;
   final Duration duration;
   final Widget Function(double progress) searchBar;
-  final Widget Function(String path) folderBar;
+  final Widget Function(_FolderHeader folder) folderBar;
 
   @override
   State<_FolderNavigationHeader> createState() =>
@@ -1674,26 +1778,27 @@ class _FolderNavigationHeader extends StatefulWidget {
 }
 
 class _FolderNavigationHeaderState extends State<_FolderNavigationHeader> {
-  late String _folderPath = widget.path;
+  late _FolderHeader? _lastFolder = widget.folder;
 
   @override
   void didUpdateWidget(covariant _FolderNavigationHeader oldWidget) {
     super.didUpdateWidget(oldWidget);
     // Keep the departing folder title visible while the header folds back.
-    if (widget.path != '/') _folderPath = widget.path;
+    _lastFolder = widget.folder ?? _lastFolder;
   }
 
   @override
   Widget build(BuildContext context) {
     final controller = widget.pageController;
-    final inFolder = widget.path != '/';
+    final folder = _lastFolder;
+    final inFolder = widget.folder != null;
     final background = Theme.of(context).scaffoldBackgroundColor;
     return LayoutBuilder(
       builder: (context, constraints) => TweenAnimationBuilder<double>(
         tween: Tween<double>(end: inFolder ? 1 : 0),
         duration: widget.duration,
         curve: Curves.easeInOutCubic,
-        child: widget.folderBar(_folderPath),
+        child: folder == null ? null : widget.folderBar(folder),
         builder: (context, progress, folderBar) => AnimatedBuilder(
           animation: controller,
           child: folderBar,
@@ -1701,9 +1806,9 @@ class _FolderNavigationHeaderState extends State<_FolderNavigationHeader> {
             final page = controller.hasClients
                 ? controller.page ?? controller.initialPage.toDouble()
                 : controller.initialPage.toDouble();
-            final pageOffset = page.clamp(0.0, 1.0);
-            final onFiles = pageOffset == 0;
-            final folderInteractive = inFolder && pageOffset < 0.5;
+            final pageOffset = (page - (folder?.page ?? page)).clamp(-1.0, 1.0);
+            final onFolderPage = pageOffset == 0;
+            final folderInteractive = inFolder && pageOffset.abs() < 0.5;
             return Stack(
               fit: StackFit.expand,
               clipBehavior: Clip.hardEdge,
@@ -1712,14 +1817,14 @@ class _FolderNavigationHeaderState extends State<_FolderNavigationHeader> {
                   excluding: folderInteractive,
                   child: IgnorePointer(
                     ignoring: folderInteractive,
-                    child: widget.searchBar(onFiles ? progress : 0),
+                    child: widget.searchBar(onFolderPage ? progress : 0),
                   ),
                 ),
-                if (progress > 0 && pageOffset < 1)
+                if (progress > 0 && pageOffset.abs() < 1)
                   Transform.translate(
                     offset: Offset(-constraints.maxWidth * pageOffset, 0),
                     child: ColoredBox(
-                      color: onFiles ? Colors.transparent : background,
+                      color: onFolderPage ? Colors.transparent : background,
                       child: ExcludeSemantics(
                         excluding: !folderInteractive,
                         child: IgnorePointer(
@@ -2211,6 +2316,8 @@ class _DriveSearchBar extends StatelessWidget {
               left: searchLeft * pillFraction,
               right: searchRight * pillFraction,
               child: Material(
+                // Bounds and corners are already interpolated by the folder header.
+                animationDuration: Duration.zero,
                 color: Color.lerp(
                   theme.colorScheme.surfaceContainerHigh,
                   theme.scaffoldBackgroundColor,
@@ -2480,7 +2587,7 @@ class _SettingsRoute extends StatelessWidget {
 class _FolderTopBar extends StatefulWidget {
   const _FolderTopBar({
     required this.title,
-    required this.currentPath,
+    required this.folderKey,
     required this.onBack,
     required this.onMoveToParent,
     required this.onSearch,
@@ -2488,11 +2595,11 @@ class _FolderTopBar extends StatefulWidget {
   });
 
   final String title;
-  final String currentPath;
+  final String folderKey;
   final VoidCallback onBack;
-  final ValueChanged<List<OrganessoniumFile>> onMoveToParent;
+  final ValueChanged<List<OrganessoniumFile>>? onMoveToParent;
   final VoidCallback onSearch;
-  final VoidCallback onMenu;
+  final VoidCallback? onMenu;
 
   @override
   State<_FolderTopBar> createState() => _FolderTopBarState();
@@ -2510,7 +2617,7 @@ class _FolderTopBarState extends State<_FolderTopBar> {
         children: [
           DragTarget<List<OrganessoniumFile>>(
             onWillAcceptWithDetails: (details) =>
-                details.data.isNotEmpty && widget.currentPath != '/',
+                details.data.isNotEmpty && widget.onMoveToParent != null,
             onMove: (_) {
               if (!_hovered) {
                 setState(() => _hovered = true);
@@ -2519,7 +2626,7 @@ class _FolderTopBarState extends State<_FolderTopBar> {
             onLeave: (_) => setState(() => _hovered = false),
             onAcceptWithDetails: (details) {
               setState(() => _hovered = false);
-              widget.onMoveToParent(details.data);
+              widget.onMoveToParent?.call(details.data);
             },
             builder: (context, candidateData, rejectedData) {
               final color = Theme.of(context).colorScheme.primary;
@@ -2545,7 +2652,7 @@ class _FolderTopBarState extends State<_FolderTopBar> {
             child: AnimatedSwitcher(
               duration: AppMotion.duration(context, AppMotion.folderNavigation),
               child: Align(
-                key: ValueKey(widget.currentPath),
+                key: ValueKey(widget.folderKey),
                 alignment: AlignmentDirectional.centerStart,
                 child: Text(
                   widget.title,

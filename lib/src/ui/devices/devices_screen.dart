@@ -17,11 +17,20 @@ import '../widgets/empty_state.dart';
 import '../widgets/drive_refresh_indicator.dart';
 import '../widgets/file_action_sheet.dart';
 import '../widgets/file_item_card.dart';
+import '../widgets/folder_listing_switcher.dart';
 
 class DevicesScreen extends StatefulWidget {
-  const DevicesScreen({this.viewModel, this.selectionController, super.key});
+  const DevicesScreen({
+    this.viewModel,
+    this.selectionController,
+    this.onFolderChanged,
+    super.key,
+  });
 
   final DevicesViewModel? viewModel;
+
+  /// When provided, the shell renders the folder header above this listing.
+  final ValueChanged<OrganessoniumFile?>? onFolderChanged;
   final FileSelectionController? selectionController;
 
   @override
@@ -35,18 +44,7 @@ class DevicesScreenState extends State<DevicesScreen>
   bool _ownsViewModel = false;
   bool _sourceReloadScheduled = false;
   bool _pullRefreshing = false;
-  final ScrollController _scrollController = ScrollController();
-  final GlobalKey _scrollViewportKey = GlobalKey();
-  final Map<String, GlobalKey> _itemKeys = <String, GlobalKey>{};
-  List<String> _orderedItemIds = const <String>[];
-  int? _trackedPointer;
-  Offset? _trackedPointerPosition;
-  String? _dragSelectionAnchorId;
-  String? _lastDragTargetId;
-  bool _dragSelectionActive = false;
-  bool _dragSelectionFrameScheduled = false;
-  bool _dragAutoScrollFrameScheduled = false;
-  double _dragAutoScrollStep = 0;
+  final _folderScrollPositions = PageStorageBucket();
 
   DevicesViewModel get _model => _viewModel!;
 
@@ -61,9 +59,9 @@ class DevicesScreenState extends State<DevicesScreen>
 
   bool navigateUp() {
     final model = _viewModel;
-    if (model == null || model.atRoot) return false;
+    if (model?.displayedFolder == null) return false;
     widget.selectionController?.clear();
-    model.goBack();
+    model!.goBack();
     return true;
   }
 
@@ -79,15 +77,20 @@ class DevicesScreenState extends State<DevicesScreen>
     _sourceState = state;
     state.addListener(_reloadWhenStateHasNewDevices);
     if (_viewModel != null && !_ownsViewModel) return;
-    _viewModel?.dispose();
+    _viewModel
+      ?..removeListener(_reportFolder)
+      ..dispose();
 
     final injected = widget.viewModel;
     _ownsViewModel = injected == null;
     _viewModel =
         injected ??
         DevicesViewModel(DeviceRepository(AppStateDeviceMetadataSource(state)));
+    _model.addListener(_reportFolder);
     unawaited(_model.loadDevices());
   }
+
+  void _reportFolder() => widget.onFolderChanged?.call(_model.displayedFolder);
 
   void _reloadWhenStateHasNewDevices() {
     final state = _sourceState;
@@ -153,9 +156,8 @@ class DevicesScreenState extends State<DevicesScreen>
 
   @override
   void dispose() {
-    _dragAutoScrollStep = 0;
     _sourceState?.removeListener(_reloadWhenStateHasNewDevices);
-    _scrollController.dispose();
+    _viewModel?.removeListener(_reportFolder);
     if (_ownsViewModel) {
       _viewModel?.dispose();
     }
@@ -165,43 +167,35 @@ class DevicesScreenState extends State<DevicesScreen>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final selectionController = widget.selectionController;
     return AnimatedBuilder(
       animation: _model,
       builder: (context, _) {
         _reloadWhenStateHasNewDevices();
-        final strings = AppStrings.of(context);
-        final atRoot = _model.atRoot;
-        final rootItems = _model.devices
-            .map((device) => device.folder)
-            .toList(growable: false);
-        final items = atRoot ? rootItems : _model.currentItems;
-        final title = atRoot
-            ? strings.devices
-            : _model.currentFolder?.name ?? strings.devices;
-        final fileSiblings = items
-            .where((entry) => entry.isFile)
-            .toList(growable: false);
+        final folder = _model.displayedFolder;
+        final atRoot = folder == null;
+        final folderId = folder?.id ?? _model.currentParentId;
 
         return Column(
           children: [
-            if (!atRoot)
+            if (folder != null && widget.onFolderChanged == null)
               _SynchronizedHeader(
-                title: title,
+                title: folder.name,
                 canGoBack: true,
                 onBack: navigateUp,
               ),
             Expanded(
-              child: DriveRefreshIndicator(
-                onRefresh: _refreshDevices,
-                child: _buildBody(
-                  context,
-                  status: _model.status,
-                  atRoot: atRoot,
-                  items: items,
-                  fileSiblings: fileSiblings,
-                  error: _model.error,
-                  selectionController: selectionController,
+              child: FolderListingSwitcher(
+                child: PageStorage(
+                  key: ValueKey(folderId),
+                  bucket: _folderScrollPositions,
+                  child: DriveRefreshIndicator(
+                    onRefresh: _refreshDevices,
+                    child: _buildBody(
+                      context,
+                      atRoot: atRoot,
+                      folderId: folderId,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -213,15 +207,14 @@ class DevicesScreenState extends State<DevicesScreen>
 
   Widget _buildBody(
     BuildContext context, {
-    required DevicesViewStatus status,
     required bool atRoot,
-    required List<OrganessoniumFile> items,
-    required List<OrganessoniumFile> fileSiblings,
-    required Object? error,
-    required FileSelectionController? selectionController,
+    required String folderId,
   }) {
     final strings = AppStrings.of(context);
-    if (status == DevicesViewStatus.loading && !_pullRefreshing) {
+    final opening = folderId != _model.currentParentId;
+    final status = _model.status;
+    final error = _model.error;
+    if (status == DevicesViewStatus.loading && (!_pullRefreshing || opening)) {
       return _ScrollableFill(
         key: const ValueKey('devices-loading'),
         child: Center(child: AppMotion.progressIndicator(context, size: 44)),
@@ -238,10 +231,10 @@ class DevicesScreenState extends State<DevicesScreen>
         ),
       );
     }
+    final items = visibleItems;
     if (items.isEmpty) {
-      _orderedItemIds = const <String>[];
       return _ScrollableFill(
-        key: ValueKey('devices-empty-${_model.currentParentId}'),
+        key: ValueKey('devices-empty-$folderId'),
         child: atRoot
             ? IllustratedEmptyState(
                 assetName: 'assets/images/empty_sync.png',
@@ -257,92 +250,139 @@ class DevicesScreenState extends State<DevicesScreen>
       );
     }
 
-    return LayoutBuilder(
-      key: ValueKey('devices-grid-${_model.currentParentId}'),
-      builder: (context, constraints) {
-        _orderedItemIds = items.map((item) => item.id).toList(growable: false);
-        final renderedIds = _orderedItemIds.toSet();
-        _itemKeys.removeWhere((id, _) => !renderedIds.contains(id));
-        final size = MediaQuery.sizeOf(context);
-        final landscape = size.width > size.height && size.width >= 700;
-        final tablet = size.shortestSide >= 600;
-        final gridDelegate = landscape || tablet
-            ? SliverGridDelegateWithMaxCrossAxisExtent(
-                maxCrossAxisExtent: landscape ? 180 : 260,
-                mainAxisSpacing: 16,
-                crossAxisSpacing: 16,
-                childAspectRatio: 1,
-              )
-            : const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                mainAxisSpacing: 16,
-                crossAxisSpacing: 16,
-                childAspectRatio: 1,
-              );
-        return Listener(
-          behavior: HitTestBehavior.translucent,
-          onPointerDown: _handlePointerDown,
-          onPointerMove: _handlePointerMove,
-          onPointerUp: _handlePointerEnd,
-          onPointerCancel: _handlePointerEnd,
-          child: GridView.builder(
-            key: _scrollViewportKey,
-            controller: _scrollController,
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: EdgeInsets.fromLTRB(
-              landscape ? 24 : 20,
-              4,
-              landscape ? 24 : 20,
-              landscape ? 28 : 96,
-            ),
-            gridDelegate: gridDelegate,
-            itemCount: items.length,
-            itemBuilder: (context, index) {
-              final item = items[index];
-              final isDevice = atRoot && item.isFolder;
-              final deviceIcon = switch (item.deviceType) {
-                OrganessoniumDeviceType.phone => Icons.phone_android_rounded,
-                OrganessoniumDeviceType.pc => Icons.computer_rounded,
-                null => Icons.devices_other_rounded,
-              };
-              return FileItemCard(
-                key: _itemKeyFor(item.id),
-                file: item,
-                selectionController: selectionController,
-                onToggleSelected: selectionController == null
-                    ? null
-                    : () => selectionController.toggle(item.id),
-                onLongPress: selectionController == null
-                    ? null
-                    : () => _selectOnly(item),
-                leadingIcon: isDevice ? deviceIcon : null,
-                previewIcon: isDevice ? deviceIcon : null,
-                showMore: !isDevice,
-                onOpen: () {
-                  if (atRoot) {
-                    final device = _model.deviceById(item.id);
-                    if (device != null) {
-                      selectionController?.clear();
-                      unawaited(_model.openDevice(device));
-                    }
-                    return;
-                  }
-                  if (item.isFolder) {
-                    selectionController?.clear();
-                    unawaited(_model.openFolder(item));
-                    return;
-                  }
-                  Navigator.of(
-                    context,
-                  ).push(previewRoute(file: item, files: fileSiblings));
-                },
-                onMore: () =>
-                    showFileActionSheet(context, item, includePreview: false),
-              );
-            },
-          ),
-        );
+    return _DeviceItems(
+      folderId: folderId,
+      atRoot: atRoot,
+      items: items,
+      selectionController: widget.selectionController,
+      onOpenFolder: (folder) {
+        widget.selectionController?.clear();
+        unawaited(_model.openFolder(folder));
       },
+    );
+  }
+}
+
+class _DeviceItems extends StatefulWidget {
+  const _DeviceItems({
+    required this.folderId,
+    required this.atRoot,
+    required this.items,
+    required this.selectionController,
+    required this.onOpenFolder,
+  });
+
+  final String folderId;
+  final bool atRoot;
+  final List<OrganessoniumFile> items;
+  final FileSelectionController? selectionController;
+  final ValueChanged<OrganessoniumFile> onOpenFolder;
+
+  @override
+  State<_DeviceItems> createState() => _DeviceItemsState();
+}
+
+class _DeviceItemsState extends State<_DeviceItems> {
+  final ScrollController _scrollController = ScrollController();
+  final GlobalKey _scrollViewportKey = GlobalKey();
+  final Map<String, GlobalKey> _itemKeys = <String, GlobalKey>{};
+  List<String> _orderedItemIds = const <String>[];
+  int? _trackedPointer;
+  Offset? _trackedPointerPosition;
+  String? _dragSelectionAnchorId;
+  String? _lastDragTargetId;
+  bool _dragSelectionActive = false;
+  bool _dragSelectionFrameScheduled = false;
+  bool _dragAutoScrollFrameScheduled = false;
+  double _dragAutoScrollStep = 0;
+
+  @override
+  void dispose() {
+    _dragAutoScrollStep = 0;
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final items = widget.items;
+    final selectionController = widget.selectionController;
+    final fileSiblings = items
+        .where((item) => item.isFile)
+        .toList(growable: false);
+    _orderedItemIds = items.map((item) => item.id).toList(growable: false);
+    final renderedIds = _orderedItemIds.toSet();
+    _itemKeys.removeWhere((id, _) => !renderedIds.contains(id));
+    final size = MediaQuery.sizeOf(context);
+    final landscape = size.width > size.height && size.width >= 700;
+    final tablet = size.shortestSide >= 600;
+    final gridDelegate = landscape || tablet
+        ? SliverGridDelegateWithMaxCrossAxisExtent(
+            maxCrossAxisExtent: landscape ? 180 : 260,
+            mainAxisSpacing: 16,
+            crossAxisSpacing: 16,
+            childAspectRatio: 1,
+          )
+        : const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 2,
+            mainAxisSpacing: 16,
+            crossAxisSpacing: 16,
+            childAspectRatio: 1,
+          );
+    return Listener(
+      key: _scrollViewportKey,
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _handlePointerDown,
+      onPointerMove: _handlePointerMove,
+      onPointerUp: _handlePointerEnd,
+      onPointerCancel: _handlePointerEnd,
+      child: GridView.builder(
+        key: PageStorageKey(widget.folderId),
+        controller: _scrollController,
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.fromLTRB(
+          landscape ? 24 : 20,
+          4,
+          landscape ? 24 : 20,
+          landscape ? 28 : 96,
+        ),
+        gridDelegate: gridDelegate,
+        itemCount: items.length,
+        itemBuilder: (context, index) {
+          final item = items[index];
+          final isDevice = widget.atRoot && item.isFolder;
+          final deviceIcon = switch (item.deviceType) {
+            OrganessoniumDeviceType.phone => Icons.phone_android_rounded,
+            OrganessoniumDeviceType.pc => Icons.computer_rounded,
+            null => Icons.devices_other_rounded,
+          };
+          return FileItemCard(
+            key: _itemKeyFor(item.id),
+            file: item,
+            selectionController: selectionController,
+            onToggleSelected: selectionController == null
+                ? null
+                : () => selectionController.toggle(item.id),
+            onLongPress: selectionController == null
+                ? null
+                : () => _selectOnly(item),
+            leadingIcon: isDevice ? deviceIcon : null,
+            previewIcon: isDevice ? deviceIcon : null,
+            showMore: !isDevice,
+            onOpen: () {
+              if (item.isFolder) {
+                widget.onOpenFolder(item);
+                return;
+              }
+              Navigator.of(
+                context,
+              ).push(previewRoute(file: item, files: fileSiblings));
+            },
+            onMore: () =>
+                showFileActionSheet(context, item, includePreview: false),
+          );
+        },
+      ),
     );
   }
 

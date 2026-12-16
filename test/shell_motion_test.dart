@@ -7,6 +7,9 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:organessonium/src/app.dart';
+import 'package:organessonium/src/models/metadata_entry.dart';
+import 'package:organessonium/src/models/organessonium_file.dart';
+import 'package:organessonium/src/utils/app_motion.dart';
 import 'package:organessonium/src/theme/app_theme.dart';
 import 'package:organessonium/src/ui/favorites/favorites_screen.dart';
 import 'package:organessonium/src/ui/files/files_home_screen.dart';
@@ -467,6 +470,99 @@ void main() {
     expect(find.text('1 item selecionado'), findsOneWidget);
   });
 
+  testWidgets('folder listings and the rendered search pill move together', (
+    tester,
+  ) async {
+    final device =
+        OrganessoniumFile.folder(
+          'Telefone',
+          organessoniumSynchronizedRootPath,
+        ).copyWith(
+          id: 'device',
+          parentFolderId: organessoniumSynchronizedRootFolderId,
+          deviceType: OrganessoniumDeviceType.phone,
+        );
+    final album = OrganessoniumFile.folder(
+      'Álbum do dispositivo',
+      '$organessoniumSynchronizedRootPath/Telefone',
+    ).copyWith(id: 'album', parentFolderId: device.id);
+    final favorite = OrganessoniumFile.folder(
+      'Pasta favorita',
+      '/',
+    ).copyWith(id: 'starred', favorite: true);
+    final insideFavorite = OrganessoniumFile.folder(
+      'Dentro da favorita',
+      '/Pasta favorita',
+    ).copyWith(parentFolderId: favorite.id);
+    final fixture = Stage00Fixture(fileCount: 0)
+      ..enterDemoMode(fixtureFiles: [device, album, favorite, insideFavorite]);
+    await _openFixture(tester, initialFixture: fixture);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Dispositivos'));
+    await tester.pumpAndSettle();
+    final pager = tester.widget<PageView>(find.byType(PageView)).controller!;
+    expect(pager.page, 1);
+    final deviceCard = find.widgetWithText(FileItemCard, 'Telefone');
+    await tester.tap(deviceCard);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(deviceCard, findsOneWidget);
+    expect(pager.page, 1);
+    await tester.pumpAndSettle();
+    expect(find.text('Telefone'), findsOneWidget);
+    expect(find.text('Álbum do dispositivo').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('Mais opções').hitTestable(), findsWidgets);
+    expect(find.byTooltip('Menu').hitTestable(), findsNothing);
+
+    await tester.tap(find.byTooltip('Voltar').hitTestable());
+    await tester.pump();
+    final pill = find
+        .ancestor(
+          of: find.widgetWithIcon(InkWell, Icons.search),
+          matching: find.byType(Material),
+        )
+        .first;
+    double checkRenderedRadius() {
+      final shape = tester.widget<PhysicalShape>(
+        find.descendant(of: pill, matching: find.byType(PhysicalShape)).first,
+      );
+      final clipper = shape.clipper as ShapeBorderClipper;
+      final border = clipper.shape as RoundedRectangleBorder;
+      final radius = border.borderRadius.resolve(TextDirection.ltr).topLeft.x;
+      final target = tester
+          .widget<Material>(pill)
+          .borderRadius!
+          .resolve(TextDirection.ltr)
+          .topLeft
+          .x;
+      expect(radius, closeTo(target, 0.001));
+      return radius;
+    }
+
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(checkRenderedRadius(), inExclusiveRange(0, 28));
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(checkRenderedRadius(), 28);
+    expect(pager.page, 1);
+    expect(deviceCard.hitTestable(), findsOneWidget);
+
+    await tester.tap(find.text('Favoritos'));
+    await tester.pumpAndSettle();
+    expect(pager.page, 2);
+    await tester.tap(find.widgetWithText(FileItemCard, 'Pasta favorita'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(pager.page, 2);
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(pager.page, 0);
+    await tester.pump(AppMotion.folderNavigation);
+    await tester.pumpAndSettle();
+    expect(find.text('Pasta favorita').hitTestable(), findsOneWidget);
+    expect(find.text('Dentro da favorita').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('system reduced motion reaches the settled logo and label', (
     tester,
   ) async {
@@ -481,7 +577,11 @@ void main() {
   });
 }
 
-Future<void> _openFixture(WidgetTester tester, {int fileCount = 50}) async {
+Future<void> _openFixture(
+  WidgetTester tester, {
+  int fileCount = 50,
+  Stage00Fixture? initialFixture,
+}) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = _size;
   tester.platformDispatcher.textScaleFactorTestValue = 0.86;
@@ -490,7 +590,7 @@ Future<void> _openFixture(WidgetTester tester, {int fileCount = 50}) async {
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
   addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
-  final fixture = Stage00Fixture(fileCount: fileCount);
+  final fixture = initialFixture ?? Stage00Fixture(fileCount: fileCount);
   addTearDown(fixture.dispose);
   await tester.pumpWidget(
     RepaintBoundary(

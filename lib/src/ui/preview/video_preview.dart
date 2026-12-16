@@ -299,14 +299,13 @@ class _VideoPreviewState extends State<VideoPreview>
         ? '${_time(Duration(milliseconds: position.round()))} / ${_time(value.duration)}'
         : elapsed;
     final scheme = theme.colorScheme;
-    final tint = scheme.brightness == Brightness.dark
+    final trackColor = scheme.brightness == Brightness.dark
         ? scheme.primary
         : scheme.primaryContainer;
-    final onTint = scheme.brightness == Brightness.dark
-        ? scheme.onPrimary
-        : scheme.onPrimaryContainer;
+    final controlsSurface = scheme.surfaceContainerHigh;
+    final pausedSurface = Color.lerp(controlsSurface, scheme.onSurface, 0.12);
     final skipStyle = IconButton.styleFrom(
-      backgroundColor: scheme.surfaceContainerHigh,
+      backgroundColor: controlsSurface,
       foregroundColor: scheme.onSurface,
       fixedSize: const Size(58, 66),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
@@ -332,9 +331,9 @@ class _VideoPreviewState extends State<VideoPreview>
                     : strings.audioPlay,
                 style: IconButton.styleFrom(
                   backgroundColor: value.isPlaying
-                      ? scheme.surfaceContainerHigh
-                      : tint,
-                  foregroundColor: value.isPlaying ? scheme.onSurface : onTint,
+                      ? controlsSurface
+                      : pausedSurface,
+                  foregroundColor: scheme.onSurface,
                   fixedSize: const Size(105, 66),
                   shape: value.isPlaying
                       ? RoundedRectangleBorder(
@@ -382,10 +381,11 @@ class _VideoPreviewState extends State<VideoPreview>
                       trackHeight: 4,
                       trackShape: const GappedSliderTrackShape(),
                       thumbShape: const HandleThumbShape(),
-                      trackGap: 6,
-                      activeTrackColor: tint,
+                      trackGap: 8,
+                      activeTrackColor: trackColor,
                       inactiveTrackColor: Colors.white38,
-                      thumbColor: tint,
+                      thumbColor: Colors.white,
+                      thumbSize: const WidgetStatePropertyAll(Size(4, 28)),
                     ),
                     child: Semantics(
                       label: strings.audioSeek,

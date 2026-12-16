@@ -32,6 +32,7 @@ import '../widgets/file_action_sheet.dart';
 import '../widgets/file_item_card.dart';
 import '../widgets/file_item_selection.dart';
 import '../widgets/file_item_tile.dart';
+import '../widgets/folder_listing_switcher.dart';
 import '../widgets/thumbnail_viewport.dart';
 import 'file_selection_controller.dart';
 
@@ -44,6 +45,7 @@ class FilesHomeScreen extends StatefulWidget {
     required this.onDirectUserScroll,
     required this.onEnsureTopBarVisible,
     this.isActive = true,
+    this.animateFolderChanges = true,
   });
 
   final FileSelectionController selectionController;
@@ -52,6 +54,7 @@ class FilesHomeScreen extends StatefulWidget {
   final ValueChanged<double> onDirectUserScroll;
   final VoidCallback onEnsureTopBarVisible;
   final bool isActive;
+  final bool animateFolderChanges;
 
   @override
   State<FilesHomeScreen> createState() => _FilesHomeScreenState();
@@ -140,15 +143,8 @@ class _FilesHomeScreenState extends State<FilesHomeScreen>
       child: _FilesPanel(
         topContentInset: widget.topContentInset,
         topBarHiddenOffset: widget.topBarHiddenOffset,
-        child: AnimatedSwitcher(
-          duration: AppMotion.duration(context, AppMotion.folderNavigation),
-          reverseDuration: AppMotion.duration(
-            context,
-            const Duration(milliseconds: 80),
-          ),
-          switchInCurve: const Interval(1 / 3, 1, curve: Curves.easeOutCubic),
-          switchOutCurve: Curves.easeOutCubic,
-          transitionBuilder: _buildFolderTransition,
+        child: FolderListingSwitcher(
+          animate: widget.animateFolderChanges,
           child: PageStorage(
             key: ValueKey<String>(state.currentPath),
             bucket: _folderScrollPositions,
@@ -234,26 +230,6 @@ class _FilesHomeScreenState extends State<FilesHomeScreen>
           ),
         ),
       ),
-    );
-  }
-
-  Widget _buildFolderTransition(Widget child, Animation<double> animation) {
-    return AnimatedBuilder(
-      animation: animation,
-      child: FadeTransition(
-        opacity: animation,
-        child: ScaleTransition(
-          scale: Tween<double>(begin: 0.96, end: 1).animate(animation),
-          child: child,
-        ),
-      ),
-      builder: (context, child) {
-        final leaving = animation.status == AnimationStatus.reverse;
-        return IgnorePointer(
-          ignoring: leaving,
-          child: ExcludeSemantics(excluding: leaving, child: child),
-        );
-      },
     );
   }
 
