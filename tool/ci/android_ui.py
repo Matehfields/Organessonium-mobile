@@ -200,27 +200,25 @@ class Android:
         self.adb("shell", "input", "keyevent", "KEYCODE_BACK")
 
     def fill_bot_token(self, token):
-        # Use the native editor in its visible, no-suggestions mode. Inspect
-        # the value in memory only, then restore masking before continuing.
+        # Set and read the native editor in one instrumentation session.
+        # The credential crosses stdin and is never part of an ADB argument.
+        credential = "/data/local/tmp/org-ci-token-" + secrets.token_hex(8)
         self.tap("Show token")
         try:
             self.press(self.editor())
-            self.write(token)
-
-            def matches(nodes):
-                return next((node for node in nodes
-                             if node.get("class") == "android.widget.EditText"
-                             and node.get("text") == token), None)
-
-            try:
-                self.wait(matches, "exact token entry", timeout=10)
-            except CheckError:
-                self.adb("shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A")
-                self.key("KEYCODE_DEL")
-                for start in range(0, len(token), 8):
-                    self.write(token[start:start + 8])
-                self.wait(matches, "exact token entry after retry", timeout=10)
+            self.adb("shell", "-T", f"umask 077; cat > {credential}", stdin=token.encode("ascii"))
+            result = self.adb(
+                "shell", "am", "instrument", "--user", "current", "-w", "-r",
+                "-e", "input_path", credential,
+                "com.matehfields.organessonium.ciinput/.TokenInput",
+            ).decode()
+            status = re.search(r"^INSTRUMENTATION_RESULT: token_input=([a-z_]+)\r?$",
+                               result, re.MULTILINE)
+            if status is None or status[1] != "verified":
+                raise CheckError("Android could not set the exact bot credential (" +
+                                 (status[1] if status else "instrumentation failed") + ").")
         finally:
+            self.adb("shell", "rm", "-f", credential, required=False)
             self.key("KEYCODE_BACK")
             self.tap("Hide token")
 
@@ -423,6 +421,39 @@ def download(device, name, expected_digest):
     raise CheckError("The exported download did not match the uploaded SHA-256.")
 
 
+def install_token_editor(device):
+    source = Path(__file__).resolve().parent / "android_token"
+    sdk = Path(os.environ.get("ANDROID_HOME") or os.environ["ANDROID_SDK_ROOT"])
+    tools = sdk / "build-tools" / "36.0.0"
+    android = sdk / "platforms" / "android-36" / "android.jar"
+    java = Path(os.environ["JAVA_HOME"]) / "bin"
+    aapt = tools / ("aapt.exe" if os.name == "nt" else "aapt")
+
+    def run(*args):
+        subprocess.run(args, env=device.env, check=True, timeout=60)
+
+    with tempfile.TemporaryDirectory(prefix="organessonium-ci-token-editor-") as directory:
+        work = Path(directory)
+        run(java / "javac", "--release", "8", "-classpath", android, "-d", work,
+            source / "TokenInput.java")
+        run(java / "java", "-cp", tools / "lib/d8.jar", "com.android.tools.r8.D8",
+            "--lib", android, "--min-api", "24", "--output", work,
+            work / "com/matehfields/organessonium/ciinput/TokenInput.class")
+        unsigned = work / "unsigned.apk"
+        run(aapt, "package", "-M", source / "AndroidManifest.xml", "-I", android, "-F", unsigned)
+        with zipfile.ZipFile(unsigned, "a", compression=zipfile.ZIP_DEFLATED) as apk:
+            apk.write(work / "classes.dex", "classes.dex")
+        keystore = work / "disposable.jks"
+        # This key signs only the temporary test helper.
+        run(java / "keytool", "-genkeypair", "-keystore", keystore, "-storepass", "changeit",
+            "-alias", "ci-input", "-keyalg", "RSA", "-keysize", "2048", "-validity", "1",
+            "-dname", "CN=Organessonium CI Input")
+        signed = work / "token-editor.apk"
+        run(java / "java", "-jar", tools / "lib/apksigner.jar", "sign",
+            "--ks", keystore, "--ks-pass", "pass:changeit", "--out", signed, unsigned)
+        device.adb("install", "--user", "current", "--no-incremental", signed, timeout=120)
+
+
 def discord_round_trip(device):
     token = os.environ.get(BOT_SECRET, "")
     channels = discord_channels(token, os.environ.get(GUILD_SECRET, ""))
@@ -436,6 +467,7 @@ def discord_round_trip(device):
         raise CheckError("The real Discord check needs a GitHub Actions run ID.")
 
     folder = f"Android-CI-{run_id}-{attempt}"
+    install_token_editor(device)
     device.connect(token, channels, recovery, password)
     print("Connected on the release app using the selected Discord channels.")
     device.tap("Add")

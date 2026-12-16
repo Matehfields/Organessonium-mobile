@@ -51,7 +51,7 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = 559ffa3f75e7402d65a8def9c28389a9b2e6fe42
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            'platform-tools' 'emulator' 'platforms;android-36' 'ndk;28.2.13676358' \
+            'platform-tools' 'emulator' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' \
             'system-images;android-35;google_apis;x86_64'
           test -x "$ANDROID_HOME/platform-tools/adb"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
@@ -209,9 +209,13 @@ jobs:
           if [ "$commit" != "$GITHUB_SHA" ]; then
             gh api "repos/$GITHUB_REPOSITORY/compare/$commit...${GITHUB_SHA}" |
               jq -e '.status == "ahead" and .files != null and (.files | length < 300) and
-                all(.files[]; .status == "modified" and
-                  (.filename == "tool/ci/android_ui.py" or
-                   .filename == ".github/workflows/android.yml" or .filename == "README.md"))'
+                all(.files[];
+                  (.status == "modified" and
+                   (.filename == "tool/ci/android_ui.py" or
+                    .filename == ".github/workflows/android.yml" or .filename == "README.md")) or
+                  ((.status == "added" or .status == "modified") and
+                   (.filename == "tool/ci/android_token/AndroidManifest.xml" or
+                    .filename == "tool/ci/android_token/TokenInput.java")))'
           fi
 
       - name: Check for an attached release APK
