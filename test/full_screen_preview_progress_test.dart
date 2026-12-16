@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 import 'package:dio/dio.dart';
 import 'package:material_loading_indicator/loading_indicator.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:organessonium/src/app.dart';
 import 'package:organessonium/src/models/organessonium_file.dart';
@@ -14,6 +16,8 @@ import 'package:organessonium/src/state/app_state.dart';
 import 'package:organessonium/src/ui/preview/preview_image_return.dart';
 import 'package:organessonium/src/ui/widgets/file_item_card.dart';
 import 'package:organessonium/src/ui/preview/preview_screen.dart';
+import 'package:organessonium/src/ui/preview/video_preview.dart';
+import 'package:video_player/video_player.dart';
 
 class _PendingPreviewState extends AppState {
   _PendingPreviewState(this.thumbnailPath);
@@ -54,6 +58,62 @@ class _PendingFileDetails extends AppState {
 }
 
 void main() {
+  testWidgets('video timeline paints a contrasting vertical position marker', (
+    tester,
+  ) async {
+    final controller = VideoPlayerController.asset('timeline-test.mp4')
+      ..value = const VideoPlayerValue(
+        duration: Duration(seconds: 50),
+        position: Duration(seconds: 25),
+        size: Size(1280, 720),
+        isInitialized: true,
+      );
+    addTearDown(controller.dispose);
+    const frame = ValueKey('video controls frame');
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: Scaffold(
+          backgroundColor: Colors.black,
+          body: RepaintBoundary(
+            key: frame,
+            child: VideoPreview(
+              controller: controller,
+              play: () async {},
+              showControls: true,
+              onControlsVisibilityChanged: (_) {},
+              onPageScrollLockChanged: (_) {},
+              errorBuilder: (error) => Text('$error'),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('0:25 / 0:50'), findsOneWidget);
+    final slider = tester.getRect(find.byType(Slider));
+    final boundaryFinder = find.byKey(frame);
+    final origin = tester.getTopLeft(boundaryFinder);
+    final center = slider.center - origin;
+    final boundary = tester.renderObject<RenderRepaintBoundary>(boundaryFinder);
+    await tester.runAsync(() async {
+      final image = await boundary.toImage();
+      try {
+        final pixels = (await image.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        ))!;
+        int colorAt(Offset point) => pixels.getUint32(
+          4 * (point.dy.floor() * image.width + point.dx.floor()),
+        );
+        expect(colorAt(center.translate(0, -10)), 0xffffffff);
+        expect(colorAt(center.translate(0, 10)), 0xffffffff);
+        expect(colorAt(center.translate(5, 0)) >> 8, 0);
+      } finally {
+        image.dispose();
+      }
+    });
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('fallback preview shimmers in the size field until it loads', (
     tester,
   ) async {
