@@ -5,7 +5,6 @@ import '../../l10n/app_strings.dart';
 import '../../models/organessonium_file.dart';
 import '../../services/preview_diagnostics.dart';
 import '../../state/file_selection_controller.dart';
-import '../preview/preview_image_return.dart';
 import 'file_item_selection.dart';
 import 'file_icons.dart';
 import 'file_thumbnail.dart';
@@ -53,11 +52,7 @@ class FileItemCard extends StatelessWidget {
       child: Stack(
         children: [
           Positioned.fill(
-            child: PreviewCardPart(
-              kind: PreviewCardPartKind.media,
-              radius: _thumbnailRadius,
-              child: _FileCardPreview(file: file, overrideIcon: previewIcon),
-            ),
+            child: _FileCardPreview(file: file, overrideIcon: previewIcon),
           ),
           if (file.favorite)
             Positioned(
@@ -80,9 +75,7 @@ class FileItemCard extends StatelessWidget {
       final selectedColor = selection.selected
           ? theme.colorScheme.primary.withValues(alpha: 0.18)
           : null;
-      Widget wrapContent(Widget child) =>
-          file.isFolder ? child : PreviewFlightCapture(child: child);
-      final card = Card(
+      return Card(
         clipBehavior: Clip.antiAlias,
         color: selectedColor,
         child: InkWell(
@@ -94,78 +87,60 @@ class FileItemCard extends StatelessWidget {
                   !allowLongPressInSelection
               ? null
               : onLongPress,
-          child: wrapContent(
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 10, 10, 11),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 40),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        _FileTypeIcon(file: file, overrideIcon: leadingIcon),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: PreviewCardPart(
-                            kind: PreviewCardPartKind.title,
-                            child: Text(
-                              file.name,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                height: 1.16,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 10, 10, 11),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 40),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      _FileTypeIcon(file: file, overrideIcon: leadingIcon),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          file.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            height: 1.16,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                        if (selection.active)
-                          _SelectionCircle(selected: selection.selected)
-                        else if (showMore)
-                          IconButton(
-                            tooltip: strings.moreOptions,
-                            onPressed: onMore,
-                            visualDensity: VisualDensity.compact,
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints.tightFor(
-                              width: 32,
-                              height: 32,
-                            ),
-                            icon: const Icon(
-                              Symbols.more_vert_rounded,
-                              size: 22,
-                              fill: 0,
-                              weight: 400,
-                              opticalSize: 24,
-                            ),
+                      ),
+                      if (selection.active)
+                        _SelectionCircle(selected: selection.selected)
+                      else if (showMore)
+                        IconButton(
+                          tooltip: strings.moreOptions,
+                          onPressed: onMore,
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 32,
+                            height: 32,
                           ),
-                      ],
-                    ),
+                          icon: const Icon(
+                            Symbols.more_vert_rounded,
+                            size: 22,
+                            fill: 0,
+                            weight: 400,
+                            opticalSize: 24,
+                          ),
+                        ),
+                    ],
                   ),
-                  const SizedBox(height: 8),
-                  content!,
-                ],
-              ),
+                ),
+                const SizedBox(height: 8),
+                content!,
+              ],
             ),
           ),
         ),
       );
-      return file.isFolder
-          ? card
-          : PreviewCardTarget(
-              fileId: file.id,
-              surfaceColor:
-                  selectedColor ?? theme.cardTheme.color ?? theme.cardColor,
-              shape:
-                  theme.cardTheme.shape ??
-                  const RoundedRectangleBorder(
-                    borderRadius: BorderRadius.all(Radius.circular(12)),
-                  ),
-              child: card,
-            );
     }
 
     final controller = selectionController;

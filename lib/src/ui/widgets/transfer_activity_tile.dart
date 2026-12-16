@@ -9,7 +9,6 @@ import '../../services/preview_diagnostics.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/app_motion.dart';
 import '../../utils/file_formatters.dart';
-import '../preview/preview_image_return.dart';
 import 'file_icons.dart';
 import 'file_thumbnail.dart';
 
@@ -20,7 +19,6 @@ class TransferActivityTile extends StatefulWidget {
     this.onCancel,
     this.onPreview,
     this.onResume,
-    this.sourceCardId,
     this.details,
     super.key,
   });
@@ -30,7 +28,6 @@ class TransferActivityTile extends StatefulWidget {
   final VoidCallback? onCancel;
   final VoidCallback? onPreview;
   final VoidCallback? onResume;
-  final String? sourceCardId;
   final String? details;
 
   @override
@@ -104,7 +101,6 @@ class _TransferActivityTileState extends State<TransferActivityTile> {
       onCancel: widget.onCancel,
       onPreview: widget.onPreview,
       onResume: widget.onResume,
-      sourceCardId: widget.sourceCardId,
       retrySeconds: task.status == TransferStatus.active ? seconds : null,
       uploadStalled: _uploadStalled,
     );
@@ -151,7 +147,6 @@ class _TransferCard extends StatelessWidget {
     this.retrySeconds,
     required this.uploadStalled,
     this.leading,
-    this.sourceCardId,
     this.details,
   });
 
@@ -163,7 +158,6 @@ class _TransferCard extends StatelessWidget {
   final int? retrySeconds;
   final bool uploadStalled;
   final Widget? leading;
-  final String? sourceCardId;
   final String? details;
 
   @override
@@ -172,8 +166,6 @@ class _TransferCard extends StatelessWidget {
     final fileIcon = resultFile == null ? null : iconForFile(resultFile);
     final color = _statusColor(task.status);
 
-    Widget capture(Widget child) =>
-        sourceCardId == null ? child : PreviewFlightCapture(child: child);
     final title = Text(
       task.title,
       maxLines: 2,
@@ -184,108 +176,86 @@ class _TransferCard extends StatelessWidget {
         fontWeight: FontWeight.w600,
       ),
     );
-    final card = Card(
+    return Card(
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
         onTap: onPreview,
-        child: capture(
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 10, 10, 11),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 40),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      SizedBox(
-                        width: 24,
-                        height: 24,
-                        child:
-                            leading ??
-                            Icon(
-                              fileIcon?.icon ?? _directionIcon(task.direction),
-                              color: fileIcon?.color ?? color,
-                              size: 22,
-                            ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: sourceCardId == null
-                            ? title
-                            : PreviewCardPart(
-                                kind: PreviewCardPartKind.title,
-                                child: title,
-                              ),
-                      ),
-                      if (onResume != null)
-                        IconButton(
-                          tooltip: task.status == TransferStatus.error
-                              ? strings.retry
-                              : strings.resumeTransfer,
-                          onPressed: onResume,
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints.tightFor(
-                            width: 32,
-                            height: 32,
-                          ),
-                          icon: Icon(
-                            task.status == TransferStatus.error
-                                ? Icons.refresh
-                                : Icons.play_arrow,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 10, 10, 11),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 40),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 24,
+                      height: 24,
+                      child:
+                          leading ??
+                          Icon(
+                            fileIcon?.icon ?? _directionIcon(task.direction),
+                            color: fileIcon?.color ?? color,
                             size: 22,
                           ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(child: title),
+                    if (onResume != null)
+                      IconButton(
+                        tooltip: task.status == TransferStatus.error
+                            ? strings.retry
+                            : strings.resumeTransfer,
+                        onPressed: onResume,
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 32,
+                          height: 32,
                         ),
-                      if (onCancel != null &&
-                          task.direction != TransferDirection.delete)
-                        IconButton(
-                          tooltip: strings.cancel,
-                          onPressed: onCancel,
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints.tightFor(
-                            width: 32,
-                            height: 32,
-                          ),
-                          icon: const Icon(Icons.close, size: 22),
+                        icon: Icon(
+                          task.status == TransferStatus.error
+                              ? Icons.refresh
+                              : Icons.play_arrow,
+                          size: 22,
                         ),
-                    ],
+                      ),
+                    if (onCancel != null &&
+                        task.direction != TransferDirection.delete)
+                      IconButton(
+                        tooltip: strings.cancel,
+                        onPressed: onCancel,
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 32,
+                          height: 32,
+                        ),
+                        icon: const Icon(Icons.close, size: 22),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              Expanded(child: _body(context, color)),
+              if (details case final text? when text.isNotEmpty)
+                Text(
+                  text,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: Theme.of(context).hintColor,
                   ),
                 ),
-                const SizedBox(height: 8),
-                Expanded(child: _body(context, color)),
-                if (details case final text? when text.isNotEmpty)
-                  Text(
-                    text,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: Theme.of(context).hintColor,
-                    ),
-                  ),
-              ],
-            ),
+            ],
           ),
         ),
       ),
-    );
-    final id = sourceCardId;
-    if (id == null) return card;
-    final theme = Theme.of(context);
-    return PreviewCardTarget(
-      fileId: id,
-      surfaceColor: theme.cardTheme.color ?? theme.cardColor,
-      shape:
-          theme.cardTheme.shape ??
-          const RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(12)),
-          ),
-      child: card,
     );
   }
 
@@ -302,7 +272,6 @@ class _TransferCard extends StatelessWidget {
         task: task,
         strings: strings,
         color: color,
-        registerMedia: sourceCardId != null,
       ),
       TransferStatus.error || TransferStatus.canceled => _TerminalBody(
         task: task,
@@ -481,13 +450,11 @@ class _CompletedBody extends StatelessWidget {
     required this.task,
     required this.strings,
     required this.color,
-    required this.registerMedia,
   });
 
   final TransferTask task;
   final AppLocalizations strings;
   final Color color;
-  final bool registerMedia;
 
   @override
   Widget build(BuildContext context) {
@@ -500,19 +467,12 @@ class _CompletedBody extends StatelessWidget {
             child: LayoutBuilder(
               builder: (context, constraints) {
                 const radius = 7.0;
-                final thumbnail = FileThumbnail(
+                return FileThumbnail(
                   file: file,
                   width: constraints.maxWidth,
                   height: constraints.maxHeight,
                   borderRadius: radius,
                 );
-                return registerMedia
-                    ? PreviewCardPart(
-                        kind: PreviewCardPartKind.media,
-                        radius: radius,
-                        child: thumbnail,
-                      )
-                    : thumbnail;
               },
             ),
           ),

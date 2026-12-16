@@ -30,6 +30,47 @@ class FileThumbnail extends StatefulWidget {
   final double? height;
   final double borderRadius;
 
+  // Keeps provider keys only. Flutter's image cache owns the decoded pixels.
+  static final _paintedProviders = Expando<Map<Object, ThumbnailImage>>();
+  static const _maxPaintedProviders = 64;
+
+  static Object _cacheKey(AppState state, OrganessoniumFile file) =>
+      (file.id, _revision(file), state.encryptionKeyRevision);
+
+  static ThumbnailImage? cachedProvider(
+    AppState state,
+    OrganessoniumFile file,
+  ) {
+    if (!state.performanceProfile.previewsEnabled) return null;
+    final provider = _paintedProviders[state]?[_cacheKey(state, file)];
+    if (provider == null) return null;
+    final status = PaintingBinding.instance.imageCache.statusForKey(provider);
+    return status.live || status.keepAlive ? provider : null;
+  }
+
+  static void _remember(
+    AppState state,
+    OrganessoniumFile file,
+    ThumbnailImage provider,
+  ) {
+    final providers = _paintedProviders[state] ??= {};
+    final key = _cacheKey(state, file);
+    providers.remove(key);
+    providers[key] = provider;
+    if (providers.length > _maxPaintedProviders) {
+      providers.remove(providers.keys.first);
+    }
+  }
+
+  static Object _revision(OrganessoniumFile file) => (
+    file.versionId,
+    file.previewMessageId,
+    file.thumbnailRef,
+    file.encryption.salt,
+    file.encryption.keyId,
+    file.encryption.mode,
+  );
+
   @override
   State<FileThumbnail> createState() => _FileThumbnailState();
 }
@@ -83,15 +124,6 @@ class _FileThumbnailState extends State<FileThumbnail>
     _syncPolicy();
   }
 
-  Object _revision(OrganessoniumFile file) => (
-    file.versionId,
-    file.previewMessageId,
-    file.thumbnailRef,
-    file.encryption.salt,
-    file.encryption.keyId,
-    file.encryption.mode,
-  );
-
   Object _source(OrganessoniumFile file) => (
     file.id,
     file.name,
@@ -100,7 +132,7 @@ class _FileThumbnailState extends State<FileThumbnail>
     file.namesMessageId,
     file.storage,
     file.thumbnailPath,
-    _revision(file),
+    FileThumbnail._revision(file),
   );
 
   void _syncPolicy() {
@@ -261,7 +293,10 @@ class _FileThumbnailState extends State<FileThumbnail>
       // Keep the displayed decode across budget changes for this layout.
       _provider = ThumbnailImage(
         File(path),
-        revision: (_revision(widget.file), _encryptionKeyRevision),
+        revision: (
+          FileThumbnail._revision(widget.file),
+          _encryptionKeyRevision,
+        ),
         width: layout.$1.clamp(1, extent),
         height: layout.$2.clamp(1, extent),
         maximumExtent: extent,
@@ -284,6 +319,7 @@ class _FileThumbnailState extends State<FileThumbnail>
           if (frame == null) return _icon(context);
           if (!_frameReported) {
             _frameReported = true;
+            FileThumbnail._remember(_state!, widget.file, _provider!);
             PreviewDiagnostics.instance.event('ui.first_frame');
           }
           return child;

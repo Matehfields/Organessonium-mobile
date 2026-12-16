@@ -12,12 +12,11 @@ import 'package:organessonium/src/services/discord_storage_service.dart';
 import 'package:organessonium/src/services/preview_load_coordinator.dart';
 import 'package:organessonium/src/state/app_state.dart';
 import 'package:organessonium/src/theme/app_theme.dart';
-import 'package:organessonium/src/ui/preview/preview_image_return.dart';
 import 'package:organessonium/src/ui/preview/preview_screen.dart';
 import 'package:organessonium/src/ui/transfers/transfers_screen.dart';
 
 void main() {
-  testWidgets('a photo opens from and returns to the selected transfer card', (
+  testWidgets('a completed transfer opens the same full-screen photo preview', (
     tester,
   ) async {
     final state = _PendingTransferPhotoState();
@@ -60,19 +59,12 @@ void main() {
       await tester.pump(const Duration(milliseconds: 20));
     }
     final thumbnail = tester.widget<RawImage>(selectedImage).image!;
-    final opening = find.byWidgetPredicate(
-      (widget) =>
-          widget is CustomPaint && widget.painter is PreviewImageFlightPainter,
-    );
-    PreviewImageFlightPainter flight() =>
-        tester.widget<CustomPaint>(opening).painter!
-            as PreviewImageFlightPainter;
-
+    final sourceRect = tester.getRect(selected);
+    final preview = find.byType(PreviewScreen);
     await tester.tap(find.text('Second transfer'));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 35));
-    expect(flight().image?.isCloneOf(thumbnail), isTrue);
-    expect(flight().geometry.clip.center.dx, greaterThan(180));
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(tester.getTopLeft(preview).dx, isPositive);
     await tester.pumpAndSettle();
     final fallback = find.descendant(
       of: find.byType(PreviewScreen),
@@ -88,17 +80,11 @@ void main() {
     await tester.pump();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
-    expect(flight().card!.bounds.center.dx, greaterThan(180));
-    double opacityFor(Finder card) => tester
-        .widget<Opacity>(
-          find.descendant(of: card, matching: find.byType(Opacity)).first,
-        )
-        .opacity;
-    expect(opacityFor(selected), 0);
-    expect(opacityFor(find.byKey(const ValueKey('download'))), 1);
+    expect(tester.getTopLeft(preview).dx, isPositive);
+    expect(tester.getRect(selected), sourceRect);
     await tester.pumpAndSettle();
-    expect(find.byType(PreviewScreen), findsNothing);
-    expect(opacityFor(selected), 1);
+    expect(preview, findsNothing);
+    expect(tester.getRect(selected), sourceRect);
   });
 
   testWidgets('empty transfers show the illustration at phone sizes', (

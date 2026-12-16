@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:dio/dio.dart';
 import 'package:material_loading_indicator/loading_indicator.dart';
+import 'package:photo_view/photo_view.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -13,7 +14,6 @@ import 'package:organessonium/src/models/organessonium_file.dart';
 import 'package:organessonium/src/services/discord_storage_service.dart';
 import 'package:organessonium/src/services/preview_load_coordinator.dart';
 import 'package:organessonium/src/state/app_state.dart';
-import 'package:organessonium/src/ui/preview/preview_image_return.dart';
 import 'package:organessonium/src/ui/widgets/file_item_card.dart';
 import 'package:organessonium/src/ui/preview/preview_screen.dart';
 import 'package:organessonium/src/ui/preview/video_preview.dart';
@@ -158,7 +158,7 @@ void main() {
   });
 
   testWidgets(
-    'photo expands from the card and keeps its thumbnail until decoded',
+    'photo slides in with its cached thumbnail until the original decodes',
     (tester) async {
       final directory = Directory.systemTemp.createTempSync('preview_opening_');
       final miniature = File('${directory.path}/photo.png');
@@ -215,31 +215,24 @@ void main() {
         await tester.pump(const Duration(milliseconds: 16));
       }
       final thumb = tester.widget<RawImage>(photo).image!;
-      final start = tester.getRect(photo);
       await tester.tap(find.text(file.name));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 60));
-      final painter =
-          tester
-                  .widget<CustomPaint>(
-                    find.byWidgetPredicate(
-                      (widget) =>
-                          widget is CustomPaint &&
-                          widget.painter is PreviewImageFlightPainter,
-                    ),
-                  )
-                  .painter!
-              as PreviewImageFlightPainter;
-      expect(painter.image?.isCloneOf(thumb), isTrue);
-      expect(painter.geometry.clip.height, greaterThan(start.height));
+      await tester.pump(const Duration(milliseconds: 90));
+      final preview = find.byType(PreviewScreen);
+      expect(tester.getTopLeft(preview).dx, isPositive);
+      expect(
+        tester.getRect(preview).height,
+        tester.view.physicalSize.height / tester.view.devicePixelRatio,
+      );
+      final previewPhoto = find.descendant(of: preview, matching: photo);
+      expect(
+        tester.widget<RawImage>(previewPhoto).image!.isCloneOf(thumb),
+        isTrue,
+      );
       expect(state.requestedOriginal, isTrue);
       expect(state.reportProgress, isNull);
 
       await tester.pumpAndSettle();
-      final previewPhoto = find.descendant(
-        of: find.byType(PreviewScreen),
-        matching: photo,
-      );
       expect(
         tester.widget<RawImage>(previewPhoto).image!.isCloneOf(thumb),
         isTrue,
@@ -248,6 +241,10 @@ void main() {
       expect(find.byType(LoadingIndicator), findsNothing);
 
       state.download.complete(File('assets/images/logo.png').absolute.path);
+      final decodedPhoto = find.descendant(
+        of: find.byType(PhotoView),
+        matching: photo,
+      );
       for (var frame = 0; frame < 30; frame++) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 10)),
@@ -255,13 +252,21 @@ void main() {
         await tester.pump(const Duration(milliseconds: 16));
         expect(find.byType(CircularProgressIndicator), findsNothing);
         expect(find.byType(LoadingIndicator), findsNothing);
-        final rendered = tester.widget<RawImage>(previewPhoto).image;
-        if (rendered != null && !rendered.isCloneOf(thumb)) break;
+        if (decodedPhoto.evaluate().isNotEmpty &&
+            tester.widget<RawImage>(decodedPhoto).image != null) {
+          break;
+        }
       }
       expect(
-        tester.widget<RawImage>(previewPhoto).image!.width,
+        tester.widget<RawImage>(decodedPhoto).image!.width,
         greaterThan(thumb.width),
       );
+      await tester.pumpAndSettle();
+      final fade = find.ancestor(
+        of: previewPhoto.last,
+        matching: find.byType(AnimatedOpacity),
+      );
+      expect(tester.widget<AnimatedOpacity>(fade.first).opacity, 0);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     },

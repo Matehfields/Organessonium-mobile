@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../../state/app_scope.dart';
 import '../../l10n/app_strings.dart';
 import '../../l10n/localized_error.dart';
-import '../../models/organessonium_file.dart';
 import '../../models/transfer_task.dart';
 import '../../services/preview_diagnostics.dart';
 import '../../services/preview_service.dart';
@@ -136,18 +135,9 @@ class _TransfersScreenState extends State<TransfersScreen>
                     delegate: SliverChildBuilderDelegate((context, index) {
                       final task = transfers[index];
                       final canPreview = _canPreview(task);
-                      final previewKind = canPreview
-                          ? PreviewService().kindFor(task.resultFile!)
-                          : PreviewKind.unsupported;
-                      final sourceCardId =
-                          previewKind == PreviewKind.image ||
-                              previewKind == PreviewKind.video
-                          ? task.id
-                          : null;
                       return TransferActivityTile(
                         key: ValueKey(task.id),
                         task: task,
-                        sourceCardId: sourceCardId,
                         onResume: state.canResumeTransfer(task.id)
                             ? () => _resume(context, state, task.id)
                             : null,
@@ -160,11 +150,9 @@ class _TransfersScreenState extends State<TransfersScreen>
                             ? () => _confirmCancel(context, state, task)
                             : null,
                         onPreview: canPreview
-                            ? () => _openPreview(
+                            ? () => Navigator.of(
                                 context,
-                                task.resultFile!,
-                                sourceCardId,
-                              )
+                              ).push(previewRoute(file: task.resultFile!))
                             : null,
                       );
                     }, childCount: transfers.length),
@@ -194,16 +182,6 @@ class _TransfersScreenState extends State<TransfersScreen>
         SnackBar(content: Text(localizedError(error, AppStrings.of(context)))),
       );
     }
-  }
-
-  void _openPreview(
-    BuildContext context,
-    OrganessoniumFile file,
-    String? sourceCardId,
-  ) {
-    Navigator.of(
-      context,
-    ).push(previewRoute(file: file, sourceCardId: sourceCardId));
   }
 
   Future<void> _clearHistory(BuildContext context, AppState state) async {

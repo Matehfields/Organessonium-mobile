@@ -33,7 +33,6 @@ class VideoPreview extends StatefulWidget {
     required this.onControlsVisibilityChanged,
     required this.onPageScrollLockChanged,
     required this.errorBuilder,
-    this.surfaceKey,
     super.key,
   });
 
@@ -43,7 +42,6 @@ class VideoPreview extends StatefulWidget {
   final ValueChanged<bool> onControlsVisibilityChanged;
   final ValueChanged<bool> onPageScrollLockChanged;
   final Widget Function(Object error) errorBuilder;
-  final GlobalKey? surfaceKey;
 
   @override
   State<VideoPreview> createState() => _VideoPreviewState();
@@ -213,7 +211,6 @@ class _VideoPreviewState extends State<VideoPreview>
           children: [
             Center(
               child: AspectRatio(
-                key: widget.surfaceKey,
                 aspectRatio: controller.value.aspectRatio,
                 child: RepaintBoundary(child: VideoPlayer(controller)),
               ),

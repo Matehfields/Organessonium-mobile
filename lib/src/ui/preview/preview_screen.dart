@@ -35,9 +35,9 @@ import '../../utils/camera_raw.dart';
 import '../../utils/file_formatters.dart';
 import '../widgets/file_action_sheet.dart';
 import '../widgets/file_icons.dart';
+import '../widgets/file_thumbnail.dart';
 import '../widgets/thumbnail_image.dart';
 import 'audio_preview.dart';
-import 'preview_image_return.dart';
 import 'video_preview.dart';
 
 enum _MarkdownViewMode { rendered, source }
@@ -47,14 +47,12 @@ class PreviewScreen extends StatefulWidget {
     required this.file,
     this.files = const [],
     this.readOnly = false,
-    this.sourceCardId,
     super.key,
   });
 
   final OrganessoniumFile file;
   final List<OrganessoniumFile> files;
   final bool readOnly;
-  final String? sourceCardId;
 
   @override
   State<PreviewScreen> createState() => _PreviewScreenState();
@@ -64,129 +62,54 @@ Route<void> previewRoute({
   required OrganessoniumFile file,
   List<OrganessoniumFile> files = const [],
   bool readOnly = false,
-  String? sourceCardId,
 }) {
-  final kind = PreviewService().kindFor(file);
-  final opensMedia = kind == PreviewKind.image || kind == PreviewKind.video;
-  return _PreviewPageRoute(
-    opensMedia: opensMedia,
-    transitionDuration: const Duration(milliseconds: 250),
-    reverseTransitionDuration: const Duration(milliseconds: 230),
-    pageBuilder: (context, animation, secondaryAnimation) {
-      return PreviewScreen(
-        file: file,
-        files: files,
-        readOnly: readOnly || file.isHistoricalVersion,
-        sourceCardId: sourceCardId,
-      );
-    },
+  return PageRouteBuilder<void>(
+    transitionDuration: const Duration(milliseconds: 440),
+    reverseTransitionDuration: const Duration(milliseconds: 270),
+    pageBuilder: (context, animation, secondaryAnimation) => PreviewScreen(
+      file: file,
+      files: files,
+      readOnly: readOnly || file.isHistoricalVersion,
+    ),
     transitionsBuilder: (context, animation, secondaryAnimation, child) {
       if (AppMotion.reduced(context)) {
-        return child;
+        return FadeTransition(opacity: animation, child: child);
       }
-      final isPopping = animation.status == AnimationStatus.reverse;
-      if (opensMedia && !isPopping) return child;
-      final curved = CurvedAnimation(
-        parent: animation,
-        curve: Curves.easeOutQuart,
-        reverseCurve: Curves.easeInCubic,
-      );
-      final fade = CurvedAnimation(
-        parent: animation,
-        curve: const Interval(0.08, 1, curve: Curves.easeOut),
-        reverseCurve: Curves.easeIn,
-      );
-      final offset = Tween<Offset>(
-        begin: isPopping ? const Offset(1, 0) : const Offset(0.14, 0),
-        end: Offset.zero,
-      ).animate(curved);
-      return FadeTransition(
-        opacity: fade,
-        child: SlideTransition(position: offset, child: child),
+      final progress = animation.drive(CurveTween(curve: Curves.easeOutCubic));
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          FadeTransition(
+            opacity: progress.drive(Tween<double>(begin: 0, end: 0.28)),
+            child: const ColoredBox(color: Colors.black),
+          ),
+          SlideTransition(
+            textDirection: Directionality.of(context),
+            position: progress.drive(
+              Tween<Offset>(begin: const Offset(1, 0), end: Offset.zero),
+            ),
+            child: AnimatedBuilder(
+              animation: progress,
+              child: child,
+              builder: (context, child) => ClipRRect(
+                borderRadius: BorderRadius.circular(16 * (1 - progress.value)),
+                clipBehavior: progress.isCompleted ? Clip.none : Clip.antiAlias,
+                child: child,
+              ),
+            ),
+          ),
+        ],
       );
     },
   );
 }
 
-class _PreviewPageRoute extends PageRouteBuilder<void> {
-  _PreviewPageRoute({
-    required this.opensMedia,
-    required super.pageBuilder,
-    required super.transitionsBuilder,
-    required super.transitionDuration,
-    required super.reverseTransitionDuration,
-  });
-
-  final bool opensMedia;
-  bool _revealSource = false;
-  ModalRoute<dynamic>? sourceRoute;
-
-  @override
-  bool get opaque => !_revealSource;
-
-  @override
-  void didChangePrevious(Route<dynamic>? previousRoute) {
-    super.didChangePrevious(previousRoute);
-    sourceRoute = previousRoute is ModalRoute<dynamic> ? previousRoute : null;
-  }
-
-  void revealSource(bool reveal) {
-    if (_revealSource == reveal) return;
-    _revealSource = reveal;
-    // Only paint the previous route while it is exposed by the gesture.
-    if (animation?.isCompleted == true && overlayEntries.isNotEmpty) {
-      overlayEntries.first.opaque = opaque;
-    }
-  }
-
-  void completePull() => controller?.reverseDuration = Duration.zero;
-
-  bool finishOpening() {
-    final opening = controller;
-    if (opening?.status != AnimationStatus.forward) return false;
-    opening!.value = 1;
-    return true;
-  }
-}
-
-typedef _PreviewImageSnapshot = ({
-  ui.Image image,
-  Rect source,
-  PreviewImageGeometry geometry,
-});
-
-class _PreviewScreenState extends State<PreviewScreen>
-    with TickerProviderStateMixin {
-  static const _cardFormationDistance = 126.0;
-  static const _visibleCardFraction = 0.6;
-
+class _PreviewScreenState extends State<PreviewScreen> {
   late final List<OrganessoniumFile> _files;
   late final PageController _controller;
-  late final AnimationController _pullOffset;
-  late final AnimationController _landing;
-  late final Listenable _pullMotion;
-  late Listenable _sceneMotion;
-  Animation<double>? _openingAnimation;
-  ({ui.Image image, PreviewCardDestination origin})? _openingMedia;
   final _previewService = PreviewService();
-  final _viewportKey = GlobalKey();
-  final _videoSurfaceKey = GlobalKey();
   final _imageViews = <String, _ImagePreviewState>{};
-  _PreviewImageSnapshot? _pulledImage;
-  ({
-    VideoPlayerController controller,
-    PreviewImageGeometry geometry,
-    Future<void> Function() play,
-    bool resume,
-  })?
-  _pulledVideo;
-  PreviewCardSnapshot? _cardSnapshot;
-  ({ModalRoute<dynamic> route, String id})? _inFlightTarget;
-  PreviewImageGeometry? _landingStart;
-  PreviewImageGeometry? _landingEnd;
-  PreviewCardDestination? _cardDestination;
-  double? _horizontalDragOrigin;
-  double _horizontalPull = 0;
+  double _dismissDragDistance = 0;
   final Set<String> _metadataHydrationInFlight = <String>{};
   final Set<String> _metadataSizeResolved = <String>{};
   final _thumbnailLoads =
@@ -195,9 +118,6 @@ class _PreviewScreenState extends State<PreviewScreen>
   late int _index;
   bool _pageScrollLocked = false;
   bool _controlsVisible = true;
-  bool _toolbarVisibleAtPull = true;
-  bool _finishingDismiss = false;
-  bool _handedOff = false;
 
   @override
   void initState() {
@@ -208,40 +128,11 @@ class _PreviewScreenState extends State<PreviewScreen>
       _index = 0;
     }
     _controller = PageController(initialPage: _index);
-    _pullOffset = AnimationController.unbounded(vsync: this);
-    _landing = AnimationController(
-      vsync: this,
-      animationBehavior: AnimationBehavior.preserve,
-    );
-    _pullMotion = Listenable.merge([_pullOffset, _landing]);
-    _sceneMotion = _pullMotion;
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final route = ModalRoute.of(context);
-    if (_openingAnimation == null &&
-        route is _PreviewPageRoute &&
-        route.opensMedia) {
-      _openingAnimation = route.animation;
-      _sceneMotion = Listenable.merge([_pullMotion, _openingAnimation]);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || widget.file.isHistoricalVersion) return;
-        final viewport = _viewport;
-        if (viewport == null) return;
-        final origin = PreviewCardTarget.visibleIn(
-          route.sourceRoute,
-          _cardIdFor(widget.file),
-          viewport,
-        );
-        if (origin == null) return;
-        final thumbnail = origin.cloneThumbnail();
-        if (thumbnail != null) {
-          setState(() => _openingMedia = (image: thumbnail, origin: origin));
-        }
-      });
-    }
     unawaited(_applySystemUi());
     _scheduleMetadataHydration(_index);
     _updateThumbnailWindow();
@@ -253,16 +144,6 @@ class _PreviewScreenState extends State<PreviewScreen>
       request.handle.cancel();
     }
     _thumbnailLoads.clear();
-    final target = _inFlightTarget;
-    if (target != null) {
-      WidgetsBinding.instance.addPostFrameCallback(
-        (_) => PreviewCardTarget.setInFlight(target.route, target.id, false),
-      );
-    }
-    _disposeFlightSnapshots();
-    _openingMedia?.image.dispose();
-    _landing.dispose();
-    _pullOffset.dispose();
     _controller.dispose();
     unawaited(_restoreSystemUiAfterPreview());
     super.dispose();
@@ -272,581 +153,149 @@ class _PreviewScreenState extends State<PreviewScreen>
   Widget build(BuildContext context) {
     final current = _files[_index];
     final canDismiss = Navigator.canPop(context);
-    final reducedMotion = AppMotion.reduced(context);
-    final preview = Scaffold(
-      backgroundColor: Colors.transparent,
-      body: Stack(
-        key: _viewportKey,
-        fit: StackFit.expand,
-        children: [
-          AnimatedBuilder(
-            animation: _sceneMotion,
-            builder: (context, _) => ColoredBox(
-              color: Colors.black.withValues(
-                alpha: _backdropOpacity * _openingProgress,
-              ),
-            ),
-          ),
-          Positioned.fill(
-            child: AnimatedBuilder(
-              animation: _sceneMotion,
-              builder: (context, child) {
-                final mediaInFlight = _mediaInFlight;
-                return Transform.translate(
-                  offset: Offset(
-                    0,
-                    mediaInFlight || reducedMotion ? 0 : _pullOffset.value,
-                  ),
-                  child: Opacity(
-                    opacity: _handedOff || mediaInFlight
-                        ? 0
-                        : reducedMotion
-                        ? 1 - _landing.value
-                        : _openingMedia == null
-                        ? _openingProgress
-                        : _openingProgress < 1
-                        ? 0
-                        : 1,
-                    child: child,
-                  ),
-                );
-              },
-              child: _dismissGesture(
-                enabled: canDismiss && !_pageScrollLocked,
-                child: PageView.builder(
-                  controller: _controller,
-                  physics: _pageScrollLocked
-                      ? const NeverScrollableScrollPhysics()
-                      : null,
-                  itemCount: _files.length,
-                  onPageChanged: (value) {
-                    setState(() {
-                      _index = value;
-                      _pageScrollLocked = false;
-                    });
-                    _scheduleMetadataHydration(value);
-                    _updateThumbnailWindow();
-                    if (!_controlsVisible) unawaited(_applySystemUi());
-                  },
-                  itemBuilder: (context, index) => _SinglePreviewPage(
-                    key: ValueKey(_files[index].id),
-                    file: _files[index],
-                    thumbnail: _sourceThumbnail(_files[index]),
-                    thumbnailProvider: _preparedThumbnails[_files[index].id],
-                    active: index == _index,
-                    showControls: _controlsVisible && index == _index,
-                    videoSurfaceKey: index == _index ? _videoSurfaceKey : null,
-                    onVideoControlsVisibilityChanged: _setControlsVisible,
-                    sizeLoading:
-                        _files[index].sizeBytes <= 0 &&
-                        _metadataHydrationInFlight.contains(_files[index].id),
-                    sizeKnown:
-                        _files[index].sizeBytes > 0 ||
-                        _files[index].hasPayloadChunks ||
-                        _files[index].isHistoricalVersion ||
-                        _metadataSizeResolved.contains(_files[index].id),
-                    onToggleControls: _toggleControls,
-                    onPageScrollLockChanged: _setPageScrollLocked,
-                  ),
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerSignal: _handleWheel,
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            _dismissGesture(
+              enabled: canDismiss && !_pageScrollLocked,
+              child: PageView.builder(
+                controller: _controller,
+                physics: _pageScrollLocked
+                    ? const NeverScrollableScrollPhysics()
+                    : null,
+                itemCount: _files.length,
+                onPageChanged: (value) {
+                  setState(() {
+                    _index = value;
+                    _pageScrollLocked = false;
+                  });
+                  _scheduleMetadataHydration(value);
+                  _updateThumbnailWindow();
+                  if (!_controlsVisible) unawaited(_applySystemUi());
+                },
+                itemBuilder: (context, index) => _SinglePreviewPage(
+                  key: ValueKey(_files[index].id),
+                  file: _files[index],
+                  thumbnailProvider: _preparedThumbnails[_files[index].id],
+                  active: index == _index,
+                  showControls: _controlsVisible && index == _index,
+                  onVideoControlsVisibilityChanged: _setControlsVisible,
+                  sizeLoading:
+                      _files[index].sizeBytes <= 0 &&
+                      _metadataHydrationInFlight.contains(_files[index].id),
+                  sizeKnown:
+                      _files[index].sizeBytes > 0 ||
+                      _files[index].hasPayloadChunks ||
+                      _files[index].isHistoricalVersion ||
+                      _metadataSizeResolved.contains(_files[index].id),
+                  onToggleControls: _toggleControls,
+                  onPageScrollLockChanged: _setPageScrollLocked,
                 ),
               ),
             ),
-          ),
-          IgnorePointer(
-            child: AnimatedBuilder(
-              animation: _pullMotion,
-              builder: (context, _) => _buildReturnFlight(),
-            ),
-          ),
-          IgnorePointer(
-            child: AnimatedBuilder(
-              animation: _sceneMotion,
-              builder: (context, _) => _buildOpeningMedia(),
-            ),
-          ),
-          _buildToolbar(current, canDismiss),
-        ],
+            _buildToolbar(current, canDismiss),
+          ],
+        ),
       ),
     );
-    return PopScope<void>(
-      canPop: !canDismiss,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _requestDismiss();
-      },
-      child: Listener(
-        behavior: HitTestBehavior.opaque,
-        onPointerSignal: _handleWheel,
-        child: preview,
-      ),
-    );
+  }
+
+  void _handleWheel(PointerSignalEvent event) {
+    if (_dismissDragDistance == 0 &&
+        ModalRoute.of(context)?.isCurrent != false) {
+      _imageViews[_files[_index].id]?._handleWheel(event);
+    }
   }
 
   Widget _buildToolbar(OrganessoniumFile current, bool canDismiss) {
     final theme = Theme.of(context);
     final strings = AppStrings.of(context);
     final padding = MediaQuery.paddingOf(context);
-    final direction = Directionality.of(context);
-    final sign = direction == TextDirection.ltr ? 1.0 : -1.0;
     final hasActions = !widget.readOnly && !current.isHistoricalVersion;
-    final leading = IconButton(
-      tooltip: MaterialLocalizations.of(context).backButtonTooltip,
-      onPressed: _requestDismiss,
-      icon: const Icon(Icons.arrow_back),
-    );
-    final actions = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (hasActions) ...[
-          IconButton(
-            tooltip: current.favorite
-                ? strings.removeFromFavorites
-                : strings.addToFavorites,
-            onPressed: () => _toggleFavorite(current),
-            icon: Icon(
-              current.favorite ? Icons.star_rounded : Icons.star_border,
+
+    return Positioned(
+      left: 0,
+      right: 0,
+      top: 0,
+      child: IgnorePointer(
+        ignoring: !_controlsVisible,
+        child: ExcludeSemantics(
+          excluding: !_controlsVisible,
+          child: AnimatedOpacity(
+            duration: AppMotion.duration(
+              context,
+              const Duration(milliseconds: 150),
+            ),
+            opacity: _controlsVisible ? 1 : 0,
+            child: _dismissGesture(
+              enabled: canDismiss,
+              child: Material(
+                color: theme.colorScheme.surface,
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    left: padding.left,
+                    right: padding.right,
+                    top: padding.top,
+                  ),
+                  child: SizedBox(
+                    height: kToolbarHeight,
+                    child: Row(
+                      children: [
+                        IconButton(
+                          tooltip: MaterialLocalizations.of(
+                            context,
+                          ).backButtonTooltip,
+                          onPressed: _requestDismiss,
+                          icon: const Icon(Icons.arrow_back),
+                        ),
+                        Expanded(
+                          child: Text(
+                            current.name,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              color: theme.colorScheme.onSurface,
+                              fontWeight: FontWeight.w700,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (hasActions) ...[
+                          IconButton(
+                            tooltip: current.favorite
+                                ? strings.removeFromFavorites
+                                : strings.addToFavorites,
+                            onPressed: () => _toggleFavorite(current),
+                            icon: Icon(
+                              current.favorite
+                                  ? Icons.star_rounded
+                                  : Icons.star_border,
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: strings.moreOptions,
+                            onPressed: () => showFileActionSheet(
+                              context,
+                              current,
+                              includePreview: false,
+                            ),
+                            icon: const Icon(Symbols.more_vert_rounded),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
-          IconButton(
-            tooltip: strings.moreOptions,
-            onPressed: () =>
-                showFileActionSheet(context, current, includePreview: false),
-            icon: const Icon(Symbols.more_vert_rounded),
-          ),
-        ],
-      ],
-    );
-
-    return LayoutBuilder(
-      builder: (context, constraints) => AnimatedBuilder(
-        animation: _sceneMotion,
-        builder: (context, _) {
-          final width = constraints.maxWidth;
-          final height = padding.top + kToolbarHeight;
-          final bar = Rect.fromLTWH(0, 0, width, height);
-          const buttonWidth = 48.0;
-          final actionsWidth = hasActions ? 2 * buttonWidth : 0.0;
-          final titleStart = Rect.fromLTRB(
-            padding.left + (sign > 0 ? buttonWidth : actionsWidth),
-            padding.top,
-            width - padding.right - (sign > 0 ? actionsWidth : buttonWidth),
-            height,
-          );
-          final geometry = _returnGeometry();
-          final frame = geometry == null ? null : _cardFlight(geometry.clip);
-          final exit = _toolbarExitFraction;
-          final travel = frame == null ? 0.0 : exit;
-          final lift = frame == null && !AppMotion.reduced(context)
-              ? -height * exit
-              : 0.0;
-          final opacity = AppMotion.reduced(context)
-              ? 1 - _landing.value
-              : _openingProgress;
-          final destination = _cardDestination;
-          final titleRect = Rect.lerp(titleStart, frame?.title, travel)!;
-          final chromeRect = frame?.header ?? bar;
-          final sourceStyle = theme.textTheme.titleMedium?.copyWith(
-            color: theme.colorScheme.onSurface,
-            fontWeight: FontWeight.w700,
-          );
-          final titleStyle = TextStyle.lerp(
-            sourceStyle,
-            destination?.titleStyle ?? sourceStyle,
-            travel,
-          );
-          final duration = AppMotion.duration(
-            context,
-            const Duration(milliseconds: 150),
-          );
-          final canUseToolbar =
-              (frame == null ? _controlsVisible : _toolbarVisibleAtPull) &&
-              !_handedOff;
-          Widget chrome(Widget child) => AnimatedOpacity(
-            duration: duration,
-            opacity: canUseToolbar ? 1 : 0,
-            child: child,
-          );
-
-          return Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Positioned.fromRect(
-                rect: chromeRect.shift(Offset(0, lift)),
-                child: IgnorePointer(
-                  ignoring: !canUseToolbar,
-                  child: chrome(
-                    _dismissGesture(
-                      enabled: canDismiss,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: theme.colorScheme.surface.withValues(
-                            alpha: opacity * (1 - travel),
-                          ),
-                          borderRadius: BorderRadius.circular(14 * travel),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              Positioned(
-                left: padding.left,
-                right: padding.right,
-                top: padding.top + lift,
-                height: kToolbarHeight,
-                child: IgnorePointer(
-                  ignoring: !canUseToolbar,
-                  child: chrome(
-                    _dismissGesture(
-                      enabled: canDismiss,
-                      child: Material(
-                        type: MaterialType.transparency,
-                        child: Opacity(
-                          opacity: opacity * (1 - travel),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Transform.translate(
-                                offset: Offset(-56 * travel * sign, 0),
-                                child: leading,
-                              ),
-                              Transform.translate(
-                                offset: Offset(104 * travel * sign, 0),
-                                child: actions,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              Positioned.fromRect(
-                rect: titleRect.shift(Offset(0, lift)),
-                child: IgnorePointer(
-                  child: AnimatedOpacity(
-                    duration: frame == null ? duration : Duration.zero,
-                    opacity: _handedOff
-                        ? 0
-                        : opacity * (canUseToolbar ? 1 : travel),
-                    child: Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: Text(
-                        current.name,
-                        style: titleStyle,
-                        maxLines: travel > .55
-                            ? destination?.titleMaxLines ?? 1
-                            : 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-
-  PreviewImageGeometry? get _flightOrigin =>
-      _pulledVideo?.geometry ?? _pulledImage?.geometry;
-
-  bool get _mediaInFlight =>
-      _flightOrigin != null && (_pullOffset.value > 0 || _finishingDismiss);
-
-  PreviewImageGeometry? _returnGeometry() {
-    final origin = _flightOrigin;
-    if (origin == null || !_mediaInFlight || _handedOff) return null;
-    final end = _landingEnd;
-    if (end == null) return _pulledGeometry(origin);
-    final start = _landingStart!;
-    final t = _landing.value;
-    return (
-      clip: Rect.lerp(start.clip, end.clip, t)!,
-      image: Rect.lerp(start.image, end.image, t)!,
-      radius: ui.lerpDouble(start.radius, end.radius, t)!,
-      visible: null,
-    );
-  }
-
-  Widget _buildReturnFlight() {
-    final flight = _returnGeometry();
-    if (flight == null) return const SizedBox.shrink();
-    final card = _cardFlight(flight.clip);
-    final geometry = (
-      clip: flight.clip,
-      image: flight.image,
-      radius: flight.radius,
-      visible: card?.visible,
-    );
-    final bitmap = _pulledImage;
-    final frame = CustomPaint(
-      painter: PreviewImageFlightPainter(
-        bitmap?.image,
-        geometry,
-        source: bitmap?.source ?? Rect.zero,
-        card: card,
-      ),
-    );
-    final video = _pulledVideo;
-    if (video == null) return frame;
-    // Texture-backed video keeps the decoder's displayed frame available until
-    // the route hands off to the real thumbnail in the source card.
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        frame,
-        ClipPath(
-          clipper: PreviewVideoFlightClip(geometry),
-          child: Stack(
-            children: [
-              Positioned.fromRect(
-                rect: geometry.image,
-                child: VideoPlayer(video.controller),
-              ),
-            ],
-          ),
         ),
-      ],
-    );
-  }
-
-  double get _openingProgress {
-    final animation = _openingAnimation;
-    if (animation == null ||
-        animation.status == AnimationStatus.reverse ||
-        AppMotion.reduced(context) ||
-        _pullOffset.value > 0 ||
-        _finishingDismiss) {
-      return 1;
-    }
-    return Curves.easeOutCubic.transform(animation.value);
-  }
-
-  ui.Image? _sourceThumbnail(OrganessoniumFile file) =>
-      file.id == widget.file.id ? _openingMedia?.image : null;
-
-  String _cardIdFor(OrganessoniumFile file) =>
-      file.id == widget.file.id ? widget.sourceCardId ?? file.id : file.id;
-
-  Widget _buildOpeningMedia() {
-    final start = _openingMedia;
-    final progress = _openingProgress;
-    if (start == null || progress == 1) return const SizedBox.shrink();
-    final pixels = Size(
-      start.image.width.toDouble(),
-      start.image.height.toDouble(),
-    );
-    final origin = start.origin;
-    final coverScale = math.max(
-      origin.media.width / pixels.width,
-      origin.media.height / pixels.height,
-    );
-    final covered = Alignment.center.inscribe(
-      pixels * coverScale,
-      origin.media,
-    );
-    final viewport = Offset.zero & _viewportSize;
-    final contained = Alignment.center.inscribe(
-      applyBoxFit(BoxFit.contain, pixels, viewport.size).destination,
-      viewport,
-    );
-    return CustomPaint(
-      painter: PreviewImageFlightPainter(start.image, (
-        clip: Rect.lerp(origin.media, contained, progress)!,
-        image: Rect.lerp(covered, contained, progress)!,
-        radius: origin.mediaRadius * (1 - progress),
-        visible: Rect.lerp(origin.visible, viewport, progress),
-      ), source: Offset.zero & pixels),
-    );
-  }
-
-  Rect _followCardPart(Rect part, Rect media, Rect movingMedia) {
-    // Keep the card insets attached to the media edges as the media resizes.
-    double follow(
-      double value,
-      double start,
-      double end,
-      double movingStart,
-      double movingEnd,
-    ) {
-      final fraction = ((value - start) / (end - start)).clamp(0.0, 1.0);
-      return value +
-          ui.lerpDouble(movingStart - start, movingEnd - end, fraction)!;
-    }
-
-    return Rect.fromLTRB(
-      follow(
-        part.left,
-        media.left,
-        media.right,
-        movingMedia.left,
-        movingMedia.right,
-      ),
-      follow(
-        part.top,
-        media.top,
-        media.bottom,
-        movingMedia.top,
-        movingMedia.bottom,
-      ),
-      follow(
-        part.right,
-        media.left,
-        media.right,
-        movingMedia.left,
-        movingMedia.right,
-      ),
-      follow(
-        part.bottom,
-        media.top,
-        media.bottom,
-        movingMedia.top,
-        movingMedia.bottom,
       ),
     );
-  }
-
-  PreviewCardFlight? _cardFlight(Rect movingMedia) {
-    final snapshot = _cardSnapshot;
-    final destination = _cardDestination;
-    if (snapshot == null || destination == null) return null;
-    final bounds = _followCardPart(
-      destination.bounds,
-      destination.media,
-      movingMedia,
-    );
-    final title = _followCardPart(
-      destination.title,
-      destination.media,
-      movingMedia,
-    );
-    final formation = _toolbarExitFraction;
-    final header = Rect.lerp(
-      Rect.fromLTWH(
-        0,
-        0,
-        _viewportSize.width,
-        MediaQuery.paddingOf(context).top + kToolbarHeight,
-      ),
-      Rect.fromLTRB(
-        bounds.left,
-        bounds.top,
-        bounds.right,
-        math.max(movingMedia.top, title.bottom),
-      ),
-      formation,
-    )!;
-    final surface = bounds.expandToInclude(header);
-    final progress = _landingEnd != null ? _landing.value : 0.0;
-    // Apply the destination's crop in the moving frame's coordinates.
-    final targetClip = _followCardPart(
-      destination.visible,
-      destination.bounds,
-      surface,
-    );
-    final visible = Rect.lerp(
-      surface,
-      targetClip,
-      progress,
-    )!.intersect(Offset.zero & _viewportSize);
-    final pullOpacity = (_pullOffset.value / 96).clamp(0.0, 1.0);
-    return (
-      snapshot: snapshot,
-      bounds: bounds,
-      header: header,
-      surface: surface,
-      visible: visible,
-      title: title,
-      formation: formation,
-      progress: progress,
-      opacity: ui.lerpDouble(pullOpacity, 1, progress)!,
-    );
-  }
-
-  double get _pullFormation => Curves.easeOutCubic.transform(
-    (_pullOffset.value / _cardFormationDistance).clamp(0.0, 1.0),
-  );
-
-  double get _toolbarExitFraction {
-    if (_handedOff) return 1;
-    final pull = _pullFormation;
-    return pull + (1 - pull) * _landing.value;
-  }
-
-  void _handleWheel(PointerSignalEvent event) {
-    if (_pullOffset.value == 0 && !_finishingDismiss) {
-      _imageViews[_files[_index].id]?._handleWheel(event);
-    }
-  }
-
-  Size get _viewportSize => _viewport?.size ?? MediaQuery.sizeOf(context);
-
-  RenderBox? get _viewport {
-    final box = _viewportKey.currentContext?.findRenderObject();
-    return box is RenderBox && box.hasSize ? box : null;
-  }
-
-  double get _backdropOpacity {
-    if (_handedOff) return 0;
-    if (AppMotion.reduced(context)) return 1 - _landing.value;
-    final progress = (_pullOffset.value / (_viewportSize.height * 0.58)).clamp(
-      0.0,
-      1.0,
-    );
-    return (1 - Curves.easeOut.transform(progress)) * (1 - _landing.value);
-  }
-
-  PreviewImageGeometry _pulledGeometry(PreviewImageGeometry frame) {
-    final size = _viewportSize;
-    final center = size.center(Offset.zero);
-    final distance = _pullOffset.value;
-    final scale = 1 - 0.27 * (distance / (size.height * 0.65)).clamp(0.0, 1.0);
-    Rect shrink(Rect rect) => Rect.fromCenter(
-      center: center + (rect.center - center) * scale,
-      width: rect.width * scale,
-      height: rect.height * scale,
-    );
-    final media = shrink(frame.clip);
-    final destination = _cardDestination!;
-    final bounds = _followCardPart(
-      destination.bounds,
-      destination.media,
-      media,
-    );
-    final visibleWidth =
-        math.min(bounds.width, size.width) * _visibleCardFraction;
-    final visibleHeight =
-        math.min(bounds.height, size.height) * _visibleCardFraction;
-    final horizontalLimit = _horizontalPull < 0
-        ? bounds.right - visibleWidth
-        : size.width - bounds.left - visibleWidth;
-    final offset = Offset(
-      _horizontalPull.sign *
-          _resistAtEdge(
-            _horizontalPull.abs() * _pullFormation,
-            horizontalLimit,
-          ),
-      _resistAtEdge(distance, size.height - bounds.top - visibleHeight),
-    );
-    return (
-      clip: media.shift(offset),
-      image: shrink(frame.image).shift(offset),
-      radius: 7 * (distance / 76).clamp(0.0, 1.0),
-      visible: null,
-    );
-  }
-
-  static double _resistAtEdge(double distance, double limit) {
-    if (limit <= 0) return 0;
-    final freeTravel = limit * 0.55;
-    if (distance <= freeTravel) return distance;
-    final room = limit - freeTravel;
-    final excess = distance - freeTravel;
-    // Motion starts at finger speed and approaches the edge with less travel.
-    return freeTravel + room * excess / (room + excess);
   }
 
   Widget _dismissGesture({required bool enabled, required Widget child}) {
@@ -857,275 +306,36 @@ class _PreviewScreenState extends State<PreviewScreen>
         ui.PointerDeviceKind.stylus,
         ui.PointerDeviceKind.invertedStylus,
       },
-      onVerticalDragStart: enabled
-          ? (_) {
-              if (_finishingDismiss) return;
-              _pullOffset.stop();
-              _horizontalDragOrigin = null;
+      onVerticalDragStart: enabled ? (_) => _dismissDragDistance = 0 : null,
+      onVerticalDragUpdate: enabled
+          ? (details) {
+              _dismissDragDistance = math.max(
+                0,
+                _dismissDragDistance + (details.primaryDelta ?? 0),
+              );
             }
           : null,
-      onVerticalDragUpdate: enabled ? _movePreview : null,
       onVerticalDragEnd: enabled
-          ? (details) => unawaited(_finishPull(details.primaryVelocity ?? 0))
+          ? (details) {
+              final threshold = (MediaQuery.sizeOf(context).height * 0.18)
+                  .clamp(80.0, 160.0);
+              if (_dismissDragDistance >= threshold ||
+                  (_dismissDragDistance >= 32 &&
+                      (details.primaryVelocity ?? 0) > 850)) {
+                _requestDismiss();
+              }
+              _dismissDragDistance = 0;
+            }
           : null,
-      onVerticalDragCancel: enabled ? _cancelPull : null,
+      onVerticalDragCancel: enabled ? () => _dismissDragDistance = 0 : null,
       child: child,
     );
-  }
-
-  void _movePreview(DragUpdateDetails details) {
-    if (_finishingDismiss) return;
-    final offset = math.max(
-      0.0,
-      _pullOffset.value + (details.primaryDelta ?? 0),
-    );
-    final route = ModalRoute.of(context);
-    if (offset > 0 && _pullOffset.value == 0) _beginPull(route);
-    final hasCard = _cardDestination != null;
-    if (hasCard && offset >= _cardFormationDistance) {
-      final x = details.globalPosition.dx;
-      _horizontalDragOrigin ??= x - _horizontalPull;
-      _horizontalPull = x - _horizontalDragOrigin!;
-    } else {
-      _horizontalDragOrigin = null;
-    }
-    _pullOffset.value = hasCard
-        ? offset
-        : math.min(offset, _viewportSize.height);
-    if (offset == 0) _releasePull();
-    if (route is _PreviewPageRoute && !AppMotion.reduced(context)) {
-      route.revealSource(offset > 0);
-    }
-  }
-
-  void _beginPull(ModalRoute<dynamic>? route) {
-    if (_flightOrigin != null || AppMotion.reduced(context)) return;
-    final viewport = _viewport;
-    final origin = route is _PreviewPageRoute ? route.sourceRoute : null;
-    final file = _files[_index];
-    final kind = _previewService.kindFor(file);
-    if (viewport == null ||
-        origin == null ||
-        file.isHistoricalVersion ||
-        kind == PreviewKind.pdf ||
-        kind == PreviewKind.text) {
-      return;
-    }
-    final cardId = _cardIdFor(file);
-    final destination = PreviewCardTarget.visibleIn(origin, cardId, viewport);
-    if (destination == null) return;
-    final image = destination.capture();
-    if (image == null) return;
-    final card = PreviewCardSnapshot(image, destination);
-    _cardSnapshot = card;
-    _cardDestination = destination;
-    _toolbarVisibleAtPull = _controlsVisible;
-    if (kind == PreviewKind.video) _freezeVideo(viewport);
-    _pulledImage = _imageViews[file.id]?.snapshotFor(viewport);
-    if (_flightOrigin == null) {
-      final thumbnail = _sourceThumbnail(file);
-      final source = thumbnail == null
-          ? card.media
-          : Rect.fromLTWH(
-              0,
-              0,
-              thumbnail.width.toDouble(),
-              thumbnail.height.toDouble(),
-            );
-      final limit = kind == PreviewKind.unsupported
-          ? const Size.square(112)
-          : thumbnail == null
-          ? viewport.size * 0.8
-          : viewport.size;
-      final fit = applyBoxFit(BoxFit.contain, source.size, limit);
-      final rect = Alignment.center.inscribe(
-        fit.destination,
-        Offset.zero & viewport.size,
-      );
-      _pulledImage = (
-        image: (thumbnail ?? image).clone(),
-        source: source,
-        geometry: (clip: rect, image: rect, radius: 0, visible: null),
-      );
-    }
-    _inFlightTarget = (route: origin, id: cardId);
-    PreviewCardTarget.setInFlight(origin, cardId, true);
-  }
-
-  void _freezeVideo(RenderBox viewport) {
-    final surface = _videoSurfaceKey.currentContext;
-    final box = surface?.findRenderObject();
-    final page = surface?.findAncestorStateOfType<_SinglePreviewPageState>();
-    final controller = page?._videoController;
-    if (controller == null ||
-        !controller.value.isInitialized ||
-        controller.value.hasError ||
-        box is! RenderBox ||
-        !box.attached ||
-        !box.hasSize) {
-      return;
-    }
-    final bounds = PreviewFlightCapture.boundsIn(box, viewport);
-    if (bounds.isEmpty || !bounds.isFinite) return;
-    final playing = controller.value.isPlaying;
-    _pulledVideo = (
-      controller: controller,
-      geometry: (clip: bounds, image: bounds, radius: 0, visible: null),
-      play: page?._videoPlayback?.play ?? controller.play,
-      resume: playing,
-    );
-    unawaited(_setFlightPlayback(controller.pause));
-  }
-
-  Future<void> _setFlightPlayback(Future<void> Function() change) async {
-    try {
-      await change();
-    } catch (error) {
-      // The player can close when the app loses its preview session.
-      PreviewDiagnostics.instance.event(
-        'ui.video_flight_playback_error',
-        fields: {'errorType': error.runtimeType.toString()},
-      );
-    }
-  }
-
-  void _releasePull({bool resumeVideo = true}) {
-    final target = _inFlightTarget;
-    if (target != null) {
-      PreviewCardTarget.setInFlight(target.route, target.id, false);
-    }
-    _inFlightTarget = null;
-    final video = _pulledVideo;
-    _disposeFlightSnapshots();
-    if (resumeVideo && video?.resume == true) {
-      unawaited(_setFlightPlayback(video!.play));
-    }
-    _landingStart = null;
-    _landingEnd = null;
-    _cardDestination = null;
-    _horizontalDragOrigin = null;
-    _horizontalPull = 0;
-    _landing.value = 0;
-  }
-
-  void _disposeFlightSnapshots() {
-    _pulledImage?.image.dispose();
-    _pulledImage = null;
-    _pulledVideo = null;
-    _cardSnapshot?.image.dispose();
-    _cardSnapshot = null;
-  }
-
-  void _cancelPull() => unawaited(_settlePull(dismiss: false));
-
-  Future<void> _finishPull(double velocity) {
-    final threshold = (MediaQuery.sizeOf(context).height * 0.18).clamp(
-      80.0,
-      160.0,
-    );
-    final distance = _pullOffset.value;
-    return _settlePull(
-      dismiss: distance >= threshold || (distance >= 32 && velocity > 850),
-    );
-  }
-
-  Future<void> _settlePull({required bool dismiss}) async {
-    if (_finishingDismiss || (!dismiss && _pullOffset.value == 0)) return;
-    _finishingDismiss = dismiss;
-    final route = ModalRoute.of(context);
-    final reducedMotion = AppMotion.reduced(context);
-    if (dismiss) {
-      _pullOffset.stop();
-      _beginPull(route);
-      if (route is _PreviewPageRoute) route.revealSource(true);
-      final wasOpening = route is _PreviewPageRoute && route.finishOpening();
-      if (wasOpening || _pullOffset.value == 0 || _flightOrigin == null) {
-        // Measure in the final viewport after revealing and painting the source.
-        await WidgetsBinding.instance.endOfFrame;
-        if (!mounted) return;
-        _beginPull(route);
-      }
-    }
-    try {
-      if (dismiss && (reducedMotion || _prepareLanding())) {
-        await _landing
-            .animateTo(
-              1,
-              duration: Duration(milliseconds: reducedMotion ? 100 : 270),
-              curve: reducedMotion
-                  ? Curves.easeOutCubic
-                  : Curves.easeInOutCubic,
-            )
-            .orCancel;
-        if (!reducedMotion) {
-          await WidgetsBinding.instance.endOfFrame;
-        }
-      } else {
-        await _pullOffset
-            .animateTo(
-              dismiss ? _viewportSize.height : 0,
-              duration: AppMotion.duration(
-                context,
-                const Duration(milliseconds: 185),
-              ),
-              curve: Curves.easeOutCubic,
-            )
-            .orCancel;
-      }
-    } on TickerCanceled {
-      return;
-    }
-    if (!mounted) return;
-    if (dismiss && route?.isCurrent == true && Navigator.canPop(context)) {
-      setState(() => _handedOff = true);
-      _releasePull(resumeVideo: false);
-      if (route is _PreviewPageRoute) route.completePull();
-      unawaited(_restoreSystemUiAfterPreview());
-      Navigator.of(context).pop();
-      return;
-    }
-    _finishingDismiss = false;
-    _pullOffset.value = 0;
-    _releasePull();
-    if (route is _PreviewPageRoute) route.revealSource(false);
-  }
-
-  bool _prepareLanding() {
-    final geometry = _flightOrigin;
-    final target = _inFlightTarget;
-    final viewport = _viewport;
-    if (geometry == null || target == null || viewport == null) return false;
-    final destination = PreviewCardTarget.visibleIn(
-      target.route,
-      target.id,
-      viewport,
-    );
-    if (destination == null) return false;
-    final bounds = destination.media;
-    final size = _pulledImage?.source.size ?? geometry.image.size;
-    final scale = math.max(
-      bounds.width / size.width,
-      bounds.height / size.height,
-    );
-    _landingStart = _pulledGeometry(geometry);
-    _landingEnd = (
-      clip: bounds,
-      image: Rect.fromCenter(
-        center: bounds.center,
-        width: size.width * scale,
-        height: size.height * scale,
-      ),
-      radius: destination.mediaRadius,
-      visible: null,
-    );
-    _cardDestination = destination;
-    return true;
   }
 
   void _requestDismiss() {
     if (Navigator.canPop(context) &&
         ModalRoute.of(context)?.isCurrent == true) {
-      unawaited(_settlePull(dismiss: true));
+      Navigator.of(context).pop();
     }
   }
 
@@ -1178,6 +388,15 @@ class _PreviewScreenState extends State<PreviewScreen>
       }
       previous?.handle.cancel();
       _preparedThumbnails.remove(file.id);
+      final ready = FileThumbnail.cachedProvider(state, file);
+      if (ready != null) {
+        _preparedThumbnails[file.id] = ready;
+        _thumbnailLoads[file.id] = (
+          revision: revision,
+          handle: PreviewLoadHandle.completed(),
+        );
+        continue;
+      }
       final handle = state.requestThumbnail(
         file,
         priority: priority,
@@ -1339,7 +558,7 @@ class _PreviewScreenState extends State<PreviewScreen>
   void _setControlsVisible(bool visible) {
     if (!mounted || _controlsVisible == visible) return;
     setState(() => _controlsVisible = visible);
-    if (!_isVideoPage && _pullOffset.value == 0 && !_finishingDismiss) {
+    if (!_isVideoPage && ModalRoute.of(context)?.isCurrent != false) {
       unawaited(_applySystemUi());
     }
   }
@@ -1395,7 +614,7 @@ class _PreviewScreenState extends State<PreviewScreen>
     if (!mounted || _pageScrollLocked == locked) {
       return;
     }
-    if (locked && _pullOffset.value > 0) _cancelPull();
+    if (locked) _dismissDragDistance = 0;
     setState(() => _pageScrollLocked = locked);
   }
 }
@@ -1403,11 +622,9 @@ class _PreviewScreenState extends State<PreviewScreen>
 class _SinglePreviewPage extends StatefulWidget {
   const _SinglePreviewPage({
     required this.file,
-    required this.thumbnail,
     required this.thumbnailProvider,
     required this.active,
     required this.showControls,
-    required this.videoSurfaceKey,
     required this.onVideoControlsVisibilityChanged,
     required this.sizeLoading,
     required this.sizeKnown,
@@ -1417,11 +634,9 @@ class _SinglePreviewPage extends StatefulWidget {
   });
 
   final OrganessoniumFile file;
-  final ui.Image? thumbnail;
   final ThumbnailImage? thumbnailProvider;
   final bool active;
   final bool showControls;
-  final GlobalKey? videoSurfaceKey;
   final ValueChanged<bool> onVideoControlsVisibilityChanged;
   final bool sizeLoading;
   final bool sizeKnown;
@@ -1590,7 +805,6 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
                     key: ObjectKey(payload.videoController),
                     controller: payload.videoController!,
                     play: _videoPlayback?.play ?? payload.videoController!.play,
-                    surfaceKey: widget.videoSurfaceKey,
                     showControls: widget.showControls,
                     onControlsVisibilityChanged:
                         widget.onVideoControlsVisibilityChanged,
@@ -1632,14 +846,6 @@ class _SinglePreviewPageState extends State<_SinglePreviewPage> {
   }
 
   Widget? _thumbnailWidget({Widget placeholder = const SizedBox.expand()}) {
-    final thumbnail = widget.thumbnail;
-    if (thumbnail != null) {
-      return RawImage(
-        image: thumbnail,
-        fit: BoxFit.contain,
-        filterQuality: FilterQuality.low,
-      );
-    }
     final provider = widget.thumbnailProvider;
     if (provider == null) return null;
     return Image(
@@ -1928,6 +1134,8 @@ ImageProvider<Object> _fullPreviewImageProvider(String path, int cacheWidth) {
   return ResizeImage.resizeIfNeeded(cacheWidth, null, FileImage(File(path)));
 }
 
+enum _PhotoPresentation { loading, ready, failed }
+
 class _ImagePreview extends StatefulWidget {
   const _ImagePreview({
     required this.file,
@@ -1955,7 +1163,7 @@ class _ImagePreviewState extends State<_ImagePreview>
     with SingleTickerProviderStateMixin {
   int _activePointers = 0;
   final _controller = PhotoViewController();
-  final _ready = ValueNotifier(false);
+  final _presentation = ValueNotifier(_PhotoPresentation.loading);
   late final AnimationController _zoomAnimation;
   StreamSubscription<PhotoViewControllerValue>? _scaleSubscription;
   double? _initialScale;
@@ -1966,7 +1174,6 @@ class _ImagePreviewState extends State<_ImagePreview>
   ImageProvider<Object>? _observedProvider;
   ImageStream? _imageStream;
   ImageStreamListener? _imageListener;
-  ImageInfo? _decodedImage;
   Size? _imageSize;
   _PreviewScreenState? _previewScreen;
 
@@ -1974,29 +1181,33 @@ class _ImagePreviewState extends State<_ImagePreview>
     if (_observedProvider == provider) return;
     if (_imageListener != null) _imageStream?.removeListener(_imageListener!);
     _observedProvider = provider;
-    _decodedImage?.dispose();
-    _decodedImage = null;
     _imageSize = null;
     _imageStream = provider.resolve(ImageConfiguration.empty);
     _imageListener = ImageStreamListener(
       (info, _) {
-        _decodedImage?.dispose();
-        _decodedImage = info;
         _imageSize = Size(
           info.image.width.toDouble(),
           info.image.height.toDouble(),
         );
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _decodedImage != null) {
-            _ready.value = true;
-          }
-        });
+        info.dispose();
+        _updatePresentation(provider, _PhotoPresentation.ready);
       },
       onError: (Object error, StackTrace? stack) {
-        // PhotoView presents the loading error and retry action.
+        _updatePresentation(provider, _PhotoPresentation.failed);
       },
     );
     _imageStream!.addListener(_imageListener!);
+  }
+
+  void _updatePresentation(
+    ImageProvider<Object> provider,
+    _PhotoPresentation presentation,
+  ) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _observedProvider == provider) {
+        _presentation.value = presentation;
+      }
+    });
   }
 
   @override
@@ -2028,42 +1239,11 @@ class _ImagePreviewState extends State<_ImagePreview>
     if (views?[widget.file.id] == this) views?.remove(widget.file.id);
     _scaleSubscription?.cancel();
     if (_imageListener != null) _imageStream?.removeListener(_imageListener!);
-    _decodedImage?.dispose();
-    _ready.dispose();
+    _presentation.dispose();
     _zoomAnimation.dispose();
     _controller.dispose();
     widget.onPageScrollLockChanged(false);
     super.dispose();
-  }
-
-  _PreviewImageSnapshot? snapshotFor(RenderBox viewport) {
-    final image = _decodedImage?.image;
-    final scale = _controller.scale;
-    final size = _imageSize;
-    final box = context.findRenderObject();
-    if (image == null ||
-        scale == null ||
-        size == null ||
-        box is! RenderBox ||
-        !box.hasSize) {
-      return null;
-    }
-    final origin = box.localToGlobal(Offset.zero, ancestor: viewport);
-    final rect = Rect.fromCenter(
-      center: origin + box.size.center(Offset.zero) + _controller.position,
-      width: size.width * scale,
-      height: size.height * scale,
-    );
-    return (
-      image: image.clone(),
-      source: Offset.zero & size,
-      geometry: (
-        clip: rect.intersect(origin & box.size),
-        image: rect,
-        radius: 0,
-        visible: null,
-      ),
-    );
   }
 
   Offset _boundedPosition(Offset position, double scale) {
@@ -2175,7 +1355,7 @@ class _ImagePreviewState extends State<_ImagePreview>
               onTapUp: (context, details, value) {
                 widget.onToggleControls();
               },
-              loadingBuilder: (context, event) => widget.placeholder,
+              loadingBuilder: (context, event) => const SizedBox.expand(),
               errorBuilder: (context, error, stackTrace) {
                 return _UnsupportedPreview(
                   file: widget.file,
@@ -2191,16 +1371,35 @@ class _ImagePreviewState extends State<_ImagePreview>
           fit: StackFit.expand,
           children: [
             photo,
+            IgnorePointer(
+              child: ValueListenableBuilder<_PhotoPresentation>(
+                valueListenable: _presentation,
+                child: ColoredBox(
+                  color: Colors.black,
+                  child: widget.placeholder,
+                ),
+                builder: (context, presentation, child) => AnimatedOpacity(
+                  duration: AppMotion.duration(
+                    context,
+                    const Duration(milliseconds: 180),
+                  ),
+                  opacity: presentation == _PhotoPresentation.loading ? 1 : 0,
+                  child: child,
+                ),
+              ),
+            ),
             if (widget.showControls)
               PositionedDirectional(
                 end: 16,
                 bottom: 12,
                 child: SafeArea(
                   top: false,
-                  child: ValueListenableBuilder<bool>(
-                    valueListenable: _ready,
-                    builder: (context, ready, _) {
-                      if (!ready) return const SizedBox.shrink();
+                  child: ValueListenableBuilder<_PhotoPresentation>(
+                    valueListenable: _presentation,
+                    builder: (context, presentation, _) {
+                      if (presentation != _PhotoPresentation.ready) {
+                        return const SizedBox.shrink();
+                      }
                       return Material(
                         color: Theme.of(
                           context,

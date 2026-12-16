@@ -5,7 +5,6 @@ import '../../l10n/app_strings.dart';
 import '../../models/organessonium_file.dart';
 import '../../services/preview_diagnostics.dart';
 import '../../state/file_selection_controller.dart';
-import '../preview/preview_image_return.dart';
 import 'file_item_selection.dart';
 import 'file_thumbnail.dart';
 
@@ -43,19 +42,12 @@ class FileItemTile extends StatelessWidget {
     final strings = AppStrings.of(context);
     final theme = Theme.of(context);
     final thumbnail = FileThumbnail(file: file);
-    final preview = file.isFolder
-        ? thumbnail
-        : PreviewCardPart(
-            kind: PreviewCardPartKind.media,
-            radius: 8,
-            child: thumbnail,
-          );
     Widget buildItem(
       BuildContext context,
       FileItemSelectionValue selection,
       Widget? content,
     ) {
-      final tile = ListTile(
+      return ListTile(
         titleAlignment: ListTileTitleAlignment.center,
         selected: selection.selected,
         selectedTileColor: theme.colorScheme.primary.withValues(alpha: 0.12),
@@ -68,10 +60,7 @@ class FileItemTile extends StatelessWidget {
             ? null
             : onLongPress,
         leading: content,
-        title: PreviewCardPart(
-          kind: PreviewCardPartKind.title,
-          child: Text(file.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-        ),
+        title: Text(file.name, maxLines: 1, overflow: TextOverflow.ellipsis),
         subtitle: Text(
           file.isFolder ? strings.folder : _fileKind(file, strings),
           maxLines: 1,
@@ -104,12 +93,6 @@ class FileItemTile extends StatelessWidget {
                 ],
               ),
       );
-      return file.isFolder
-          ? tile
-          : PreviewCardTarget(
-              fileId: file.id,
-              child: PreviewFlightCapture(child: tile),
-            );
     }
 
     final controller = selectionController;
@@ -117,13 +100,13 @@ class FileItemTile extends StatelessWidget {
       return buildItem(context, (
         active: _selectionMode,
         selected: _selected,
-      ), preview);
+      ), thumbnail);
     }
     return FileItemSelection(
       controller: controller,
       fileId: file.id,
       builder: buildItem,
-      child: preview,
+      child: thumbnail,
     );
   }
 
