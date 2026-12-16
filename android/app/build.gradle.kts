@@ -26,6 +26,8 @@ val stage00Fixture = flutterTarget.endsWith("/tool/stage00_main.dart") ||
     flutterTarget == "tool/stage00_main.dart" ||
     flutterTarget.endsWith("/integration_test/stage00_smoke_test.dart") ||
     flutterTarget == "integration_test/stage00_smoke_test.dart"
+val discordCiFixture = flutterTarget.endsWith("/tool/ci/discord_main.dart") ||
+    flutterTarget == "tool/ci/discord_main.dart"
 if (keystorePropertiesFile.exists()) {
     keystorePropertiesFile.inputStream().use(keystoreProperties::load)
 }
@@ -83,6 +85,7 @@ android {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.matehfields.organessonium"
         if (stage00Fixture) applicationIdSuffix = ".stage00"
+        if (discordCiFixture) applicationIdSuffix = ".discordci"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion

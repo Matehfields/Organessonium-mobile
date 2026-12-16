@@ -1,11 +1,7 @@
 """Check the packaged ABIs and exercise the installed app through Android's UI."""
 
 import argparse
-import base64
-import hashlib
 import hmac
-import http.client
-import json
 import os
 from pathlib import Path
 import re
@@ -21,10 +17,6 @@ import zipfile
 
 
 PACKAGE = "com.matehfields.organessonium"
-BOT_SECRET = "ORGANESSONIUM_CI_BOT_TOKEN"
-GUILD_SECRET = "ORGANESSONIUM_CI_GUILD_ID"
-RECOVERY_SECRET = "ORGANESSONIUM_CI_RECOVERY"
-RECOVERY_PASSWORD = "ORGANESSONIUM_CI_RECOVERY_PASSWORD"
 SETUP_PROMPT = "Configure the Discord connection to get started"
 APK_ABIS = {
     "armeabi-v7a": (1, 40),
@@ -93,7 +85,7 @@ class Android:
             raise CheckError("Use a disposable Android emulator and set ANDROID_SERIAL.")
         self.serial = serial
         self.env = {key: value for key, value in os.environ.items()
-                    if key not in (BOT_SECRET, GUILD_SECRET, RECOVERY_SECRET, RECOVERY_PASSWORD)}
+                    if not key.startswith("ORGANESSONIUM_CI_")}
 
     def adb(self, *arguments, stdin=None, timeout=30, required=True):
         operation = arguments[0]
@@ -199,57 +191,6 @@ class Android:
         self.write(identifier)
         self.adb("shell", "input", "keyevent", "KEYCODE_BACK")
 
-    def fill_bot_token(self, token):
-        # Set and read the native editor in one instrumentation session.
-        # The credential crosses stdin and is never part of an ADB argument.
-        credential = "/data/local/tmp/org-ci-token-" + secrets.token_hex(8)
-        self.tap("Show token")
-        try:
-            self.press(self.editor())
-            self.adb("shell", "-T", f"umask 077; cat > {credential}", stdin=token.encode("ascii"))
-            result = self.adb(
-                "shell", "am", "instrument", "--user", "current", "-w", "-r",
-                "-e", "input_path", credential,
-                "com.matehfields.organessonium.ciinput/.TokenInput",
-            ).decode()
-            status = re.search(r"^INSTRUMENTATION_RESULT: token_input=([a-z_]+)\r?$",
-                               result, re.MULTILINE)
-            if status is None or status[1] != "verified":
-                raise CheckError("Android could not set the exact bot credential (" +
-                                 (status[1] if status else "instrumentation failed") + ").")
-        finally:
-            self.adb("shell", "rm", "-f", credential, required=False)
-            self.key("KEYCODE_BACK")
-            self.tap("Hide token")
-
-    def connect(self, token, channels, recovery, password):
-        self.show_setup()
-        self.fill_bot_token(token)
-        if channels:
-            self.tap("Enter IDs manually")
-            for label, channel in channels.items():
-                self.fill_channel_id(label, channel)
-        self.press(self.seek("Next"))
-        self.label("Security")
-        import_recovery(self, recovery, password)
-        self.tap("Connect")
-        deadline = time.monotonic() + 160
-        while time.monotonic() < deadline:
-            nodes = self.nodes()
-            if find(nodes, "Transfers") is not None:
-                return
-            if find(nodes, "Invalid or expired token.") is not None:
-                raise CheckError("The Android setup rejected the bot token.")
-            if find(nodes, "No custom key is available.") is not None:
-                raise CheckError("The Android setup could not load the imported recovery key.")
-            if find(nodes, "I could not find the names, files, folders and serial channels.") is not None:
-                raise CheckError("Android setup could not discover the four Discord storage channels.")
-            notification = find(nodes, "Don\u2019t allow", "Don't allow")
-            if notification is not None:
-                self.press(notification)
-            time.sleep(0.4)
-        raise CheckError("The app did not open Files with the selected Discord channels.")
-
 
 def smoke(device, apk):
     if device.adb("shell", "pm", "path", PACKAGE, required=False).strip():
@@ -340,205 +281,20 @@ def import_recovery(device, recovery, password):
             device.adb("shell", "rm", "-f", remote, required=False)
 
 
-def discord_channels(token, guild_id):
-    if not re.fullmatch(r"[A-Za-z0-9_.-]{24,160}", token):
-        raise CheckError("Missing or invalid GitHub environment secret for the bot.")
-    if guild_id and not re.fullmatch(r"\d{17,22}", guild_id):
-        raise CheckError("The configured Discord server ID is invalid.")
-
-    connection = http.client.HTTPSConnection("discord.com", timeout=20)
-
-    def get(path):
-        connection.request("GET", "/api/v10" + path, headers={
-            "Authorization": "Bot " + token,
-            "User-Agent": "DiscordBot (https://github.com/Matehfields/Organessonium-Mobile, Android CI)",
-        })
-        response = connection.getresponse()
-        body = response.read()
-        if response.status != 200:
-            raise CheckError(f"Discord rejected the read-only setup check (HTTP {response.status}).")
-        return json.loads(body)
-
-    try:
-        guilds = get("/users/@me/guilds?limit=200")
-        eligible = [guild["id"] for guild in guilds if not guild_id or guild["id"] == guild_id]
-        if len(eligible) != 1:
-            raise CheckError("Set the Discord server secret if the bot belongs to multiple servers.")
-        channels = get(f"/guilds/{eligible[0]}/channels")
-    finally:
-        connection.close()
-
-    selected = {}
-    specs = (
-        ("names", 0, "Channel ID"),
-        ("files", 15, "Forum ID"),
-        ("folders", 15, "Folders forum ID"),
-        ("serial", 0, "Serial channel ID"),
-    )
-    for name, kind, label in specs:
-        matches = [c["id"] for c in channels if c["name"] == name and c["type"] == kind]
-        if len(matches) != 1 or not re.fullmatch(r"\d{17,22}", matches[0]):
-            raise CheckError(f"The selected server needs one {name} channel of the expected type.")
-        selected[label] = matches[0]
-    # The preflight above verifies the exact channels before Android discovers
-    # them in a single server. Multiple servers still require explicit IDs.
-    return selected if len(guilds) > 1 else None
-
-
-def file_card(device, name):
-    return device.wait(
-        lambda nodes: next((n for n in nodes if name in tuple(labels(n))), None),
-        "the file in the server folder", timeout=150,
-    )
-
-
-def pick_upload(device, name):
-    device.tap("Add")
-    device.tap("Upload file")
-    pick_downloads_file(device, name)
-    file_card(device, name)
-
-
-def download(device, name, expected_digest):
-    card = file_card(device, name)
-    menu = device.wait(
-        lambda nodes: find(nodes, "More options", within=rect(card)),
-        "the file action menu",
-    )
-    device.press(menu)
-    device.tap("Download")
-    deadline = time.monotonic() + 150
-    while time.monotonic() < deadline:
-        files = device.adb("shell", f"find /sdcard/Download -type f -name {shlex.quote(name)}",
-                           required=False).decode().splitlines()
-        for path in files:
-            if not path.startswith("/sdcard/Download/") or not path.endswith("/" + name):
-                continue
-            result = device.adb("shell", f"sha256sum {shlex.quote(path)}", required=False)
-            if result.decode().split()[:1] == [expected_digest]:
-                return
-        time.sleep(1)
-    raise CheckError("The exported download did not match the uploaded SHA-256.")
-
-
-def install_token_editor(device):
-    source = Path(__file__).resolve().parent / "android_token"
-    sdk = Path(os.environ.get("ANDROID_HOME") or os.environ["ANDROID_SDK_ROOT"])
-    tools = sdk / "build-tools" / "36.0.0"
-    android = sdk / "platforms" / "android-36" / "android.jar"
-    java = Path(os.environ["JAVA_HOME"]) / "bin"
-    aapt = tools / ("aapt.exe" if os.name == "nt" else "aapt")
-
-    def run(*args):
-        subprocess.run(args, env=device.env, check=True, timeout=60)
-
-    with tempfile.TemporaryDirectory(prefix="organessonium-ci-token-editor-") as directory:
-        work = Path(directory)
-        run(java / "javac", "--release", "8", "-classpath", android, "-d", work,
-            source / "TokenInput.java")
-        run(java / "java", "-cp", tools / "lib/d8.jar", "com.android.tools.r8.D8",
-            "--lib", android, "--min-api", "24", "--output", work,
-            work / "com/matehfields/organessonium/ciinput/TokenInput.class")
-        unsigned = work / "unsigned.apk"
-        run(aapt, "package", "-M", source / "AndroidManifest.xml", "-I", android, "-F", unsigned)
-        with zipfile.ZipFile(unsigned, "a", compression=zipfile.ZIP_DEFLATED) as apk:
-            apk.write(work / "classes.dex", "classes.dex")
-        keystore = work / "disposable.jks"
-        # This key signs only the temporary test helper.
-        run(java / "keytool", "-genkeypair", "-keystore", keystore, "-storepass", "changeit",
-            "-alias", "ci-input", "-keyalg", "RSA", "-keysize", "2048", "-validity", "1",
-            "-dname", "CN=Organessonium CI Input")
-        signed = work / "token-editor.apk"
-        run(java / "java", "-jar", tools / "lib/apksigner.jar", "sign",
-            "--ks", keystore, "--ks-pass", "pass:changeit", "--out", signed, unsigned)
-        device.adb("install", "--user", "current", "--no-incremental", signed, timeout=120)
-
-
-def discord_round_trip(device):
-    token = os.environ.get(BOT_SECRET, "")
-    channels = discord_channels(token, os.environ.get(GUILD_SECRET, ""))
-    recovery = base64.b64decode(os.environ.get(RECOVERY_SECRET, ""), validate=True)
-    if not recovery:
-        raise CheckError("Set the custom recovery secret for the Discord regression.")
-    password = os.environ.get(RECOVERY_PASSWORD, "")
-    run_id = os.environ.get("GITHUB_RUN_ID", "")
-    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
-    if not (run_id.isdecimal() and attempt.isdecimal()):
-        raise CheckError("The real Discord check needs a GitHub Actions run ID.")
-
-    folder = f"Android-CI-{run_id}-{attempt}"
-    install_token_editor(device)
-    device.connect(token, channels, recovery, password)
-    print("Connected on the release app using the selected Discord channels.")
-    device.tap("Add")
-    device.tap("New folder")
-    device.press(device.editor())
-    device.write(folder)
-    device.tap("Create")
-    device.tap(folder, timeout=150)
-    device.adb("shell", "mkdir", "-p", "/sdcard/Download")
-
-    fixtures = {}
-    with tempfile.TemporaryDirectory(prefix="organessonium-fixtures-") as directory:
-        for index in (1, 2):
-            name = f"org-ci-{run_id}-{attempt}-{index}.txt"
-            content = (f"Organessonium Android CI round trip {run_id}/{attempt}/{index}\n"
-                       .encode() * (16384 * index))
-            local = Path(directory, name)
-            local.write_bytes(content)
-            fixtures[name] = hashlib.sha256(content).hexdigest()
-            device.adb("push", local, "/sdcard/Download/" + name, timeout=60)
-            device.adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
-                       "-d", "file:///sdcard/Download/" + name)
-        for name in fixtures:
-            pick_upload(device, name)
-        for name in fixtures:
-            device.adb("shell", "rm", "/sdcard/Download/" + name)
-    print("Two real Discord uploads appeared in their destination folder.")
-
-    # Signing out clears the upload cache. The next login must find the files remotely.
-    device.key("KEYCODE_BACK")
-    device.tap("Menu")
-    device.tap("Sign out")
-    dialog = device.wait(
-        lambda nodes: next((n for n in nodes if "Sign out" in tuple(labels(n))
-                            and n.get("clickable") == "true"), None),
-        "sign-out confirmation",
-    )
-    device.press(dialog)
-    deadline = time.monotonic() + 30
-    while device.adb("shell", "pidof", PACKAGE, required=False).strip():
-        if time.monotonic() >= deadline:
-            raise CheckError("The app did not clear its data after sign-out.")
-        time.sleep(0.5)
-
-    device.connect(token, channels, recovery, password)
-    device.tap(folder, timeout=150)
-    for name, checksum in fixtures.items():
-        download(device, name, checksum)
-    print("Two real downloads matched SHA-256 after reconnection without the upload cache.")
-
-
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("check", choices=("abi", "smoke", "discord"))
-    parser.add_argument("--apk", type=Path)
+    parser.add_argument("check", choices=("abi", "smoke"))
+    parser.add_argument("--apk", type=Path, required=True)
     options = parser.parse_args()
     try:
-        if options.check in ("abi", "smoke") and options.apk is None:
-            raise CheckError("Pass --apk with the release APK path.")
         if options.check == "abi":
             verify_apk(options.apk)
         else:
-            device = Android(os.environ.get("ANDROID_SERIAL", ""))
-            if options.check == "smoke":
-                smoke(device, options.apk)
-            else:
-                discord_round_trip(device)
+            smoke(Android(os.environ.get("ANDROID_SERIAL", "")), options.apk)
     except CheckError as error:
         print(error, file=sys.stderr)
         return 1
-    except (OSError, ValueError, KeyError, RuntimeError, http.client.HTTPException,
+    except (OSError, ValueError, KeyError, RuntimeError,
             zipfile.BadZipFile, subprocess.SubprocessError) as error:
         print(f"Android CI failed ({type(error).__name__}).", file=sys.stderr)
         return 1

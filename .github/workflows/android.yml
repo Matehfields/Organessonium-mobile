@@ -54,6 +54,7 @@ jobs:
             ~/.gradle/caches/modules-2/files-2.1
             ~/.gradle/caches/modules-2/metadata-*
           key: android-gradle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties', 'pubspec.lock') }}
+          restore-keys: android-gradle-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install pinned Flutter and Android SDK components
         run: |
@@ -135,6 +136,33 @@ jobs:
           git diff --exit-code -- pubspec.lock
           python3 tool/ci/android_ui.py abi --apk "$RELEASE_APK"
 
+      - name: Check whether the Discord bot is configured
+        id: discord-config
+        if: github.repository == 'Matehfields/Organessonium-Mobile' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          REQUIRE_DISCORD: ${{ inputs.require_discord }}
+          ORGANESSONIUM_CI_BOT_TOKEN: ${{ secrets.ORGANESSONIUM_CI_BOT_TOKEN }}
+        run: |
+          if [ -n "$ORGANESSONIUM_CI_BOT_TOKEN" ]; then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$REQUIRE_DISCORD" = true ]; then
+            echo "::error::Save ORGANESSONIUM_CI_BOT_TOKEN in the android-discord environment."
+            exit 1
+          else
+            echo "::notice::Discord is awaiting its environment secret. This run verifies the release UI and APK only."
+          fi
+
+      - name: Compile the Discord regression APK
+        if: steps.discord-config.outputs.available == 'true'
+        run: |
+          mv "$RELEASE_APK" "$RUNNER_TEMP/organessonium-release.apk"
+          flutter build apk --release --target=tool/ci/discord_main.dart \
+            --target-platform=android-x64 \
+            --dart-define=ORGANESSONIUM_DISCORD_READ_ONLY=true \
+            --dart-define=ORGANESSONIUM_VERIFY_REAL_UPLOADS=true
+          mv "$RELEASE_APK" "$RUNNER_TEMP/organessonium-discord.apk"
+          mv "$RUNNER_TEMP/organessonium-release.apk" "$RELEASE_APK"
+
       - name: Start a fresh Android emulator
         run: |
           test -c /dev/kvm
@@ -187,22 +215,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Check whether the Discord bot is configured
-        id: discord-config
-        if: github.repository == 'Matehfields/Organessonium-Mobile' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        env:
-          REQUIRE_DISCORD: ${{ inputs.require_discord }}
-          ORGANESSONIUM_CI_BOT_TOKEN: ${{ secrets.ORGANESSONIUM_CI_BOT_TOKEN }}
-        run: |
-          if [ -n "$ORGANESSONIUM_CI_BOT_TOKEN" ]; then
-            echo 'available=true' >> "$GITHUB_OUTPUT"
-          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$REQUIRE_DISCORD" = true ]; then
-            echo "::error::Save ORGANESSONIUM_CI_BOT_TOKEN in the android-discord environment."
-            exit 1
-          else
-            echo "::notice::Discord is awaiting its environment secret. This run verifies the release UI and APK only."
-          fi
-
       - name: Verify real Discord uploads and downloads through the app
         if: steps.discord-config.outputs.available == 'true'
         env:
@@ -210,7 +222,7 @@ jobs:
           ORGANESSONIUM_CI_GUILD_ID: ${{ secrets.ORGANESSONIUM_CI_GUILD_ID }}
           ORGANESSONIUM_CI_RECOVERY: ${{ secrets.ORGANESSONIUM_CI_RECOVERY }}
           ORGANESSONIUM_CI_RECOVERY_PASSWORD: ${{ secrets.ORGANESSONIUM_CI_RECOVERY_PASSWORD }}
-        run: python3 tool/ci/android_ui.py discord
+        run: python3 tool/ci/android_discord.py --apk "$RUNNER_TEMP/organessonium-discord.apk"
 
   publish-release-apk:
     name: Publish the Android APK with the distribution certificate
@@ -246,6 +258,9 @@ jobs:
                    (.filename == "tool/ci/android_ui.py" or
                     .filename == ".github/workflows/android.yml" or .filename == "README.md")) or
                   ((.status == "added" or .status == "modified") and
+                   (.filename == "tool/ci/android_discord.py" or
+                    .filename == "tool/ci/discord_main.dart")) or
+                  (.status == "removed" and
                    (.filename == "tool/ci/android_token/AndroidManifest.xml" or
                     .filename == "tool/ci/android_token/TokenInput.java")))'
           fi
