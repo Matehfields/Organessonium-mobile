@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+from contextlib import contextmanager
 import hashlib
 import http.client
 import json
@@ -19,7 +20,7 @@ from android_ui import Android, CheckError, PACKAGE, find, pick_downloads_file
 
 
 BOOTSTRAP_PORT = 17682
-BOOTSTRAP_HELLO = b"organessonium-discord-ci-v1\n"
+BOOTSTRAP_HELLO = b"organessonium-discord-ci-v3\n"
 TEST_PACKAGE = f"{PACKAGE}.discordci"
 TEST_ACTIVITY = f"{TEST_PACKAGE}/{PACKAGE}.MainActivity"
 DOWNLOADS = "/sdcard/Download"
@@ -28,10 +29,32 @@ CHANNEL_TYPES = {"names": 0, "files": 15, "folders": 15, "serial": 0}
 
 def configuration():
     token = os.environ.get("ORGANESSONIUM_CI_BOT_TOKEN", "")
-    recovery = os.environ.get("ORGANESSONIUM_CI_RECOVERY", "")
-    password = os.environ.get("ORGANESSONIUM_CI_RECOVERY_PASSWORD", "")
     if not re.fullmatch(r"[A-Za-z0-9_.-]{24,160}", token):
         raise CheckError("Set the Discord test bot credential in the CI environment.")
+    guild = os.environ.get("ORGANESSONIUM_CI_GUILD_ID", "")
+    library_secret = os.environ.get("ORGANESSONIUM_CI_LIBRARY", "")
+    explicit_channels = None
+    if library_secret:
+        library = json.loads(library_secret)
+        if (not isinstance(library, dict) or not isinstance(library.get("guild"), str)
+                or not re.fullmatch(r"\d{17,22}", library["guild"])):
+            raise CheckError("The isolated test library must identify its Discord server.")
+        if guild and library["guild"] != guild:
+            raise CheckError("The isolated library and configured server do not match.")
+        guild = library["guild"]
+        explicit_channels = library.get("channels")
+        if (not isinstance(explicit_channels, dict) or set(explicit_channels) != set(CHANNEL_TYPES)
+                or not all(isinstance(value, str) and re.fullmatch(r"\d{17,22}", value)
+                           for value in explicit_channels.values())
+                or len(set(explicit_channels.values())) != len(CHANNEL_TYPES)):
+            raise CheckError("The isolated library must specify four distinct Discord channel IDs.")
+        recovery = library.get("recovery", "")
+        password = library.get("password", "")
+    else:
+        recovery = os.environ.get("ORGANESSONIUM_CI_RECOVERY", "")
+        password = os.environ.get("ORGANESSONIUM_CI_RECOVERY_PASSWORD", "")
+    if not isinstance(recovery, str) or not isinstance(password, str):
+        raise CheckError("The Discord regression recovery and password must be text.")
     raw = base64.b64decode(recovery, validate=True)
     if (raw[:4], len(raw)) not in {(b"OEK1", 70), (b"OEK2", 85)}:
         raise CheckError("Set the Discord regression recovery key in the CI environment.")
@@ -41,11 +64,11 @@ def configuration():
         "token": token,
         "recovery": recovery,
         "password": password,
-        "channels": select_channels(token, os.environ.get("ORGANESSONIUM_CI_GUILD_ID", "")),
+        "channels": select_channels(token, guild, explicit_channels),
     }
 
 
-def select_channels(token, guild_id):
+def select_channels(token, guild_id, explicit_channels=None):
     if guild_id and not re.fullmatch(r"\d{17,22}", guild_id):
         raise CheckError("The Discord test server ID is invalid.")
 
@@ -73,22 +96,32 @@ def select_channels(token, guild_id):
 
     selected = {}
     for name, kind in CHANNEL_TYPES.items():
+        field, value = ("name", name) if explicit_channels is None else ("id", explicit_channels[name])
         ids = [channel["id"] for channel in channels
-               if channel["name"] == name and channel["type"] == kind]
+               if channel["type"] == kind and channel[field] == value]
         if len(ids) != 1 or not re.fullmatch(r"\d{17,22}", ids[0]):
             raise CheckError(f"The Discord test server needs one {name} channel of the expected type.")
         selected[name] = ids[0]
-    return selected if len(guilds) > 1 else {}
+    return selected
 
 
-def open_clean_session(device, config, phase):
+@contextmanager
+def open_clean_session(device, config, phase, folder, folder_id=None):
     result = device.adb("shell", "pm", "clear", TEST_PACKAGE, timeout=60)
     if result.strip() != b"Success":
         raise CheckError(f"Android could not clear the app data before {phase}.")
+    device.adb("shell", "pm", "grant", TEST_PACKAGE, "android.permission.POST_NOTIFICATIONS")
     device.adb("shell", "cmd", "locale", "set-app-locales", TEST_PACKAGE, "--user", "0",
                "--locales", "en-US")
     device.key("KEYCODE_WAKEUP")
     device.adb("shell", "wm", "dismiss-keyguard")
+
+    def files_ui(nodes):
+        notification = find(nodes, "Don\u2019t allow", "Don't allow")
+        if notification is not None:
+            device.press(notification)
+            return None
+        return find(nodes, "Back") if find(nodes, folder) is not None else None
 
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -103,45 +136,24 @@ def open_clean_session(device, config, phase):
                 peer.settimeout(150)
                 if reply.readline(128) != BOOTSTRAP_HELLO:
                     raise CheckError("The installed APK did not identify as the Discord test build.")
-                peer.sendall(json.dumps(config).encode("utf-8") + b"\n")
+                request = {**config, "folderName": folder, "folderId": folder_id}
+                peer.sendall(json.dumps(request).encode("utf-8") + b"\n")
                 status = reply.readline(128).decode("ascii", errors="replace").strip()
-                if status != "ready":
-                    if not re.fullmatch(r"(configuration|recovery|authentication):\w+", status):
+                ready = re.fullmatch(r"ready:([A-Za-z0-9_-]{1,64})", status)
+                if not ready:
+                    if not re.fullmatch(r"(configuration|recovery|authentication|folder_create|folder_read):\w+",
+                                        status):
                         status = "missing status"
-                    raise CheckError(f"App setup failed before {phase} ({status}).")
+                    raise CheckError(f"App setup failed for {phase} ({status}).")
+                if folder_id is not None and ready[1] != folder_id:
+                    raise CheckError("Android opened a different folder after reconnecting.")
+                device.wait(files_ui, f"displaying the verified Discord folder for {phase}", timeout=90)
+                print(f"Authenticated and opened the verified Discord folder for {phase}.", flush=True)
+                yield ready[1], peer, reply
         except TimeoutError:
             raise CheckError(f"The Discord test APK did not finish setup before {phase}.") from None
         finally:
             device.adb("reverse", "--remove", endpoint, required=False)
-
-    def files_ui(nodes):
-        notification = find(nodes, "Don\u2019t allow", "Don't allow")
-        if notification is not None:
-            device.press(notification)
-            return None
-        return find(nodes, "Transfers")
-
-    device.wait(files_ui, f"opening the app after Discord authentication for {phase}", timeout=90)
-    print(f"Authenticated with Discord in a clean Android session for {phase}.", flush=True)
-
-
-def open_folder(device, folder):
-    device.tap(folder, timeout=150)
-    device.label("Back", timeout=30)
-
-
-def create_test_folder(device, folder):
-    device.tap("Add")
-    device.tap("New folder")
-    device.press(device.editor())
-    device.write(folder)
-    device.wait(lambda nodes: next((node for node in nodes
-                                    if node.get("class") == "android.widget.EditText"
-                                    and node.get("text") == folder), None),
-                "entering the test folder name")
-    device.tap("Create")
-    open_folder(device, folder)
-
 
 def upload_fixtures(device, run):
     fixtures = {}
@@ -205,14 +217,22 @@ def download_fixture(device, name, expected_digest):
 def round_trip(device, apk, config, run):
     device.adb("install", "--no-incremental", "-r", apk, timeout=120)
     folder = f"Android-CI-{run}"
-    open_clean_session(device, config, "upload")
-    create_test_folder(device, folder)
-    fixtures = upload_fixtures(device, run)
-    open_clean_session(device, config, "download")
-    open_folder(device, folder)
-    for index, (name, checksum) in enumerate(fixtures.items(), 1):
-        download_fixture(device, name, checksum)
-        print(f"Download {index} matched the original SHA-256 after clearing app data.", flush=True)
+    with open_clean_session(device, config, "upload", folder) as (folder_id, peer, reply):
+        fixtures = upload_fixtures(device, run)
+        peer.sendall(json.dumps(list(fixtures)).encode("utf-8") + b"\n")
+        peer.settimeout(100)
+        try:
+            status = reply.readline(128).decode("ascii", errors="replace").strip()
+        except TimeoutError:
+            raise CheckError("Timed out waiting for the remote folder serial to publish both uploads.") from None
+        if status != "uploads_verified":
+            reason = status if re.fullmatch(r"upload_index:\w+", status) else "missing status"
+            raise CheckError(f"Could not verify both uploads in the remote folder serial ({reason}).")
+        print("The remote folder serial contains both uploaded files.", flush=True)
+    with open_clean_session(device, config, "download", folder, folder_id):
+        for index, (name, checksum) in enumerate(fixtures.items(), 1):
+            download_fixture(device, name, checksum)
+            print(f"Download {index} matched the original SHA-256 after clearing app data.", flush=True)
 
 
 def main():

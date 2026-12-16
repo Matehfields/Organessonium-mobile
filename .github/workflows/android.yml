@@ -220,6 +220,7 @@ jobs:
         env:
           ORGANESSONIUM_CI_BOT_TOKEN: ${{ secrets.ORGANESSONIUM_CI_BOT_TOKEN }}
           ORGANESSONIUM_CI_GUILD_ID: ${{ secrets.ORGANESSONIUM_CI_GUILD_ID }}
+          ORGANESSONIUM_CI_LIBRARY: ${{ secrets.ORGANESSONIUM_CI_LIBRARY }}
           ORGANESSONIUM_CI_RECOVERY: ${{ secrets.ORGANESSONIUM_CI_RECOVERY }}
           ORGANESSONIUM_CI_RECOVERY_PASSWORD: ${{ secrets.ORGANESSONIUM_CI_RECOVERY_PASSWORD }}
         run: python3 tool/ci/android_discord.py --apk "$RUNNER_TEMP/organessonium-discord.apk"
