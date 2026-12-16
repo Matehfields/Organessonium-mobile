@@ -45,6 +45,16 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Restore Gradle dependencies
+        id: gradle-cache
+        continue-on-error: true
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            ~/.gradle/caches/modules-2/files-2.1
+            ~/.gradle/caches/modules-2/metadata-*
+          key: android-gradle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties', 'pubspec.lock') }}
+
       - name: Install pinned Flutter and Android SDK components
         run: |
           git clone --depth 1 --branch 3.44.0 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
@@ -88,7 +98,20 @@ jobs:
             "$store" "$ANDROID_CI_KEY_PASSWORD" "$ANDROID_CI_KEY_PASSWORD" > android/key.properties
 
       - name: Compile the release APK
-        run: flutter build apk --release
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/android-release-build.log"
+          for delay in 30 90; do
+            status=0
+            flutter build apk --release 2>&1 | tee "$log" || status=$?
+            if [ "$status" -eq 0 ] ||
+               ! grep -Eq 'Could not (GET|HEAD) .+repo\.maven\.apache\.org/.+status code 429' "$log"; then
+              exit "$status"
+            fi
+            echo "::warning::Maven Central rate limited Gradle. Retrying the release build in ${delay}s."
+            sleep "$delay"
+          done
+          flutter build apk --release
 
       - name: Save the compiled APK for testing
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -97,6 +120,15 @@ jobs:
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 7
+
+      - name: Save Gradle dependencies
+        if: github.ref == 'refs/heads/main' && steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            ~/.gradle/caches/modules-2/files-2.1
+            ~/.gradle/caches/modules-2/metadata-*
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
 
       - name: Verify all standard Flutter Android ABIs
         run: |
